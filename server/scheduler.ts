@@ -1,0 +1,266 @@
+import type {
+  ProfileChange,
+  RunResult,
+  SyncSettings,
+  SyncStatus,
+} from "../shared/contract";
+import { selectTiers, type TierModels } from "./payload";
+import { reconcileProfiles, type AgentProfileLike } from "./reconcile";
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/** The slice of the Paseo SDK the scheduler needs. `PaseoApi` satisfies it. */
+export interface DaemonConfigClient {
+  config: {
+    get(): Promise<{ config: { agentProfiles?: AgentProfileLike[] } }>;
+    patch(patch: { agentProfiles: AgentProfileLike[] }): Promise<{
+      config: { agentProfiles?: AgentProfileLike[] };
+    }>;
+  };
+}
+
+export type SettingsRead =
+  | { status: "ready"; values: SyncSettings }
+  | { status: "invalid"; error: string };
+
+export interface SchedulerDeps {
+  readSettings(): Promise<SettingsRead>;
+  fetchPayload(url: string): Promise<unknown>;
+  onFailure(result: RunResult): Promise<void>;
+  log(message: string): void;
+  now?(): Date;
+  setTimer?(callback: () => void, delayMs: number): unknown;
+  clearTimer?(handle: unknown): void;
+}
+
+type Trigger = RunResult["trigger"];
+
+function selectionKey(settings: SyncSettings): string {
+  return JSON.stringify([settings.plan, settings.workload, settings.payloadUrl]);
+}
+
+function describeChanges(changes: readonly ProfileChange[]): string {
+  return changes
+    .map((change) =>
+      change.action === "created"
+        ? `created ${change.id} (${change.to})`
+        : `updated ${change.id} (${change.from ?? "none"} -> ${change.to})`,
+    )
+    .join("; ");
+}
+
+/**
+ * Keeps the four managed agent profiles in line with the optimizer payload.
+ *
+ * Paseo hands the plugin its daemon client only inside RPC and hook handlers, so the
+ * scheduler stays unarmed until the first handler call passes that client to `attach()`.
+ * The client entry calls the status RPC on load, which arms the scheduler as soon as any
+ * app connects to the host.
+ */
+export class ProfileSyncScheduler {
+  private paseo: DaemonConfigClient | null = null;
+  private settings: SyncSettings | null = null;
+  private timer: unknown = null;
+  private nextRunAt: Date | null = null;
+  private inFlight: Promise<RunResult> | null = null;
+  private lastRun: RunResult | null = null;
+  private disposed = false;
+  private ready: Promise<void> = Promise.resolve();
+
+  constructor(private readonly deps: SchedulerDeps) {}
+
+  private now(): Date {
+    return this.deps.now?.() ?? new Date();
+  }
+
+  attach(paseo: DaemonConfigClient): void {
+    if (this.paseo || this.disposed) return;
+    this.paseo = paseo;
+    this.deps.log("Daemon client attached; scheduler armed");
+    this.ready = this.refreshSettings().catch((error: unknown) => {
+      this.settings = null;
+      this.deps.log(`Could not read settings: ${String(error)}`);
+    });
+    this.ready
+      .then(() => this.runAndReschedule("startup"))
+      .catch((error: unknown) => this.deps.log(`Startup sync failed: ${String(error)}`));
+  }
+
+  /** Re-reads settings. A changed plan, workload, or URL syncs at once; other changes only reschedule. */
+  async onSettingsChanged(): Promise<void> {
+    const previous = this.settings;
+    await this.refreshSettings();
+    if (!this.paseo || this.disposed) return;
+    if (!this.settings) {
+      // Invalid settings must not leave the old schedule firing into failed runs.
+      this.clearTimer();
+      return;
+    }
+    if (!previous || selectionKey(previous) !== selectionKey(this.settings)) {
+      await this.runAndReschedule("settings");
+      return;
+    }
+    this.reschedule();
+  }
+
+  async runNow(): Promise<RunResult> {
+    await this.ready;
+    return this.runAndReschedule("manual");
+  }
+
+  status(): SyncStatus {
+    return {
+      armed: this.paseo !== null,
+      running: this.inFlight !== null,
+      scheduleEnabled: this.settings?.scheduleEnabled ?? true,
+      nextRunAt: this.nextRunAt?.toISOString() ?? null,
+      lastRun: this.lastRun,
+    };
+  }
+
+  /** Stops scheduling and waits for a run in flight, so no config write lands after cleanup. */
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    this.clearTimer();
+    await this.inFlight;
+  }
+
+  private async refreshSettings(): Promise<void> {
+    const read = await this.deps.readSettings();
+    if (read.status === "ready") {
+      this.settings = read.values;
+      return;
+    }
+    this.deps.log(`Settings are invalid: ${read.error}`);
+    this.settings = null;
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== null) {
+      (this.deps.clearTimer ?? ((handle) => clearTimeout(handle as NodeJS.Timeout)))(this.timer);
+    }
+    this.timer = null;
+    this.nextRunAt = null;
+  }
+
+  private reschedule(): void {
+    this.clearTimer();
+    if (this.disposed || !this.paseo || !this.settings?.scheduleEnabled) return;
+    const intervalMs = this.settings.intervalHours * HOUR_MS;
+    const lastAt = this.lastRun ? Date.parse(this.lastRun.at) : this.now().getTime();
+    const dueAt = Math.max(this.now().getTime(), lastAt + intervalMs);
+    this.nextRunAt = new Date(dueAt);
+    const delay = dueAt - this.now().getTime();
+    const setTimer = this.deps.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
+    this.timer = setTimer(() => {
+      this.timer = null;
+      this.runAndReschedule("schedule").catch((error: unknown) =>
+        this.deps.log(`Scheduled sync failed: ${String(error)}`),
+      );
+    }, delay);
+  }
+
+  private async runAndReschedule(trigger: Trigger): Promise<RunResult> {
+    // A run already in flight answers every caller, so overlapping triggers never
+    // read-modify-write the profile list concurrently.
+    if (this.inFlight) return this.inFlight;
+    this.clearTimer();
+    this.inFlight = this.run(trigger);
+    try {
+      const result = await this.inFlight;
+      this.lastRun = result;
+      return result;
+    } finally {
+      this.inFlight = null;
+      this.reschedule();
+    }
+  }
+
+  private async run(trigger: Trigger): Promise<RunResult> {
+    const settings = this.settings;
+    const at = this.now().toISOString();
+    const base = {
+      at,
+      trigger,
+      plan: settings?.plan ?? "go",
+      workload: settings?.workload ?? "general",
+    } as const;
+
+    const fail = async (message: string, tiers: TierModels | null, generatedAt: string | null) => {
+      const result: RunResult = {
+        ...base,
+        outcome: "failed",
+        message,
+        payloadGeneratedAt: generatedAt,
+        tiers,
+        changes: [],
+      };
+      console.error(`[ogmo-paseo-plugin] Sync failed (${trigger}): ${message}`);
+      try {
+        await this.deps.onFailure(result);
+      } catch (error) {
+        console.error("[ogmo-paseo-plugin] Failure notification failed", error);
+      }
+      return result;
+    };
+
+    const skipped = (): RunResult => ({
+      ...base,
+      outcome: "skipped",
+      message: "The plugin is stopping",
+      payloadGeneratedAt: null,
+      tiers: null,
+      changes: [],
+    });
+
+    if (this.disposed) return skipped();
+    if (!this.paseo) return fail("The scheduler is not armed yet", null, null);
+    if (!settings) return fail("Plugin settings are invalid; open the plugin settings to fix them", null, null);
+
+    let tiers: TierModels;
+    let generatedAt: string | null;
+    try {
+      const selection = selectTiers(
+        await this.deps.fetchPayload(settings.payloadUrl),
+        settings.plan,
+        settings.workload,
+      );
+      tiers = selection.tiers;
+      generatedAt = selection.generatedAt;
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error), null, null);
+    }
+
+    try {
+      const { config } = await this.paseo.config.get();
+      const { profiles, changes } = reconcileProfiles(config.agentProfiles ?? [], tiers);
+      if (changes.length === 0) {
+        const message = "All four profiles already match the payload";
+        this.deps.log(`${message} (${trigger})`);
+        return { ...base, outcome: "unchanged", message, payloadGeneratedAt: generatedAt, tiers, changes };
+      }
+
+      if (this.disposed) return skipped();
+      const patched = await this.paseo.config.patch({ agentProfiles: profiles });
+      const stored = new Map((patched.config.agentProfiles ?? []).map((profile) => [profile.id, profile.model]));
+      const missing = changes.filter((change) => stored.get(change.id) !== change.to);
+      if (missing.length > 0) {
+        return fail(
+          `The daemon did not keep ${missing.map((change) => change.id).join(", ")} after the patch`,
+          tiers,
+          generatedAt,
+        );
+      }
+
+      const message = describeChanges(changes);
+      this.deps.log(`Synced (${trigger}): ${message}`);
+      return { ...base, outcome: "updated", message, payloadGeneratedAt: generatedAt, tiers, changes };
+    } catch (error) {
+      return fail(
+        `Daemon config update failed: ${error instanceof Error ? error.message : String(error)}`,
+        tiers,
+        generatedAt,
+      );
+    }
+  }
+}

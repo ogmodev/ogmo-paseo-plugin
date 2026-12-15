@@ -1,0 +1,39 @@
+{
+  "name": "ogmo-paseo-plugin",
+  "private": true,
+  "version": "0.1.0",
+  "author": "OGMO contributors",
+  "description": "Keeps four Paseo agent profiles on the OpenCode Go models the optimizer selects for your plan and workload.",
+  "files": [
+    "paseo-plugin.json",
+    "OVERVIEW.md",
+    "LICENSE",
+    "index.client.tsx",
+    "index.server.ts",
+    "client/",
+    "server/",
+    "shared/"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ogmodev/ogmo-paseo-plugin.git"
+  },
+  "homepage": "https://ogmo.dev/ogmo-paseo-plugin/",
+  "bugs": "https://github.com/ogmodev/ogmo-paseo-plugin/issues",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.20.1",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/node": "^22.20.8",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}
