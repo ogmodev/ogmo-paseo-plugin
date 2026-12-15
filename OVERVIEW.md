@@ -6,7 +6,7 @@ This plugin keeps four Paseo agent profiles on the OpenCode Go models that the [
 
 The plugin fetches the payload, reads `plans.<plan>.profiles.<workload>.tiers`, and applies the heavy, balanced, light, and free model ids. It runs on a schedule, when plan, workload, or payload URL settings change, and when you choose Sync now. The default interval is 4 hours. You can set 1 hour to 1 week (168 hours). Runs are idempotent. Unchanged models cause no config write.
 
-Existing profiles keep your name, mode, thinking level, options, and notes. The plugin manages only provider and model on existing profiles. If you moved a managed profile to another provider, the plugin moves it back to OpenCode and drops that provider's mode, thinking level, and options. It never changes other profiles. New profiles start with plugin default names and tier notes and no mode, so they use the OpenCode provider's default mode.
+Existing profiles keep your name, mode, thinking level, options, and notes. The plugin manages only provider and model on existing profiles. When a profile moves to a new model that does not offer its thinking level, the plugin clears that level so the model's default applies. If you moved a managed profile to another provider, the plugin moves it back to OpenCode and drops that provider's mode, thinking level, and options. It never changes other profiles. New profiles start with plugin default names and tier notes and no mode, so they use the OpenCode provider's default mode.
 
 Failures appear in the settings Status section. Failures also send a Paseo notification.
 

@@ -5,7 +5,12 @@ import type {
   SyncStatus,
 } from "../shared/contract";
 import { selectTiers, type TierModels } from "./payload";
-import { reconcileProfiles, type AgentProfileLike } from "./reconcile";
+import {
+  needsThinkingSupport,
+  reconcileProfiles,
+  type AgentProfileLike,
+  type ThinkingSupport,
+} from "./reconcile";
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -17,6 +22,23 @@ export interface DaemonConfigClient {
       config: { agentProfiles?: AgentProfileLike[] };
     }>;
   };
+  providers: {
+    listModels(provider: "opencode"): Promise<ProviderModels>;
+  };
+}
+
+/** The slice of a provider model listing the scheduler reads. */
+export interface ProviderModels {
+  models?: Array<{ id: string; thinkingOptions?: Array<{ id: string }> | null }> | null;
+  error?: string | null;
+}
+
+function toThinkingSupport(listing: ProviderModels): ThinkingSupport {
+  const byModel = new Map<string, readonly string[]>();
+  for (const model of listing.models ?? []) {
+    byModel.set(model.id, (model.thinkingOptions ?? []).map((option) => option.id));
+  }
+  return (model) => byModel.get(model);
 }
 
 export type SettingsRead =
@@ -44,7 +66,11 @@ function describeChanges(changes: readonly ProfileChange[]): string {
     .map((change) =>
       change.action === "created"
         ? `created ${change.id} (${change.to})`
-        : `updated ${change.id} (${change.from ?? "none"} -> ${change.to})`,
+        : `updated ${change.id} (${change.from ?? "none"} -> ${change.to})${
+            change.droppedThinkingOptionId === undefined
+              ? ""
+              : `, thinking level ${change.droppedThinkingOptionId} unsupported so reset to the model default`
+          }`,
     )
     .join("; ");
 }
@@ -71,6 +97,24 @@ export class ProfileSyncScheduler {
 
   private now(): Date {
     return this.deps.now?.() ?? new Date();
+  }
+
+  /**
+   * Reads which thinking levels each OpenCode model offers. A failed lookup keeps every
+   * profile's thinking level as it is (and says so), rather than guessing.
+   */
+  private async readThinkingSupport(paseo: DaemonConfigClient): Promise<ThinkingSupport | undefined> {
+    try {
+      const listing = await paseo.providers.listModels("opencode");
+      if (listing.error) throw new Error(listing.error);
+      return toThinkingSupport(listing);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      console.warn(
+        `[ogmo-paseo-plugin] Could not read OpenCode model thinking levels; keeping existing levels: ${reason}`,
+      );
+      return undefined;
+    }
   }
 
   attach(paseo: DaemonConfigClient): void {
@@ -233,7 +277,11 @@ export class ProfileSyncScheduler {
 
     try {
       const { config } = await this.paseo.config.get();
-      const { profiles, changes } = reconcileProfiles(config.agentProfiles ?? [], tiers);
+      const current = config.agentProfiles ?? [];
+      const thinkingSupport = needsThinkingSupport(current, tiers)
+        ? await this.readThinkingSupport(this.paseo)
+        : undefined;
+      const { profiles, changes } = reconcileProfiles(current, tiers, thinkingSupport);
       if (changes.length === 0) {
         const message = "All four profiles already match the payload";
         this.deps.log(`${message} (${trigger})`);

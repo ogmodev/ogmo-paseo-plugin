@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import {
   ProfileSyncScheduler,
   type DaemonConfigClient,
+  type ProviderModels,
   type SettingsRead,
 } from "../server/scheduler";
 import { DEFAULT_PAYLOAD_URL, type RunResult, type SyncSettings } from "../shared/contract";
 import { MANAGED_PROFILES, OPENCODE_PROVIDER } from "../shared/profiles";
 import type { AgentProfileLike } from "../server/reconcile";
-import { cloneUnknown, loadFixture } from "./fixture";
+import { cloneUnknown, fixtureTiers, loadFixture } from "./fixture";
 
 const FIXTURE: unknown = loadFixture();
 const FIXED_NOW_MS = Date.parse("2026-12-14T12:00:00.000Z");
@@ -78,7 +79,15 @@ class FakeDaemon implements DaemonConfigClient {
   patchCalls = 0;
   lastPatchProfiles: AgentProfileLike[] | null = null;
   tamper: ((profiles: AgentProfileLike[]) => AgentProfileLike[]) | null = null;
+  listModelsCalls = 0;
+  models: () => Promise<ProviderModels> = async () => ({ models: [] });
   readonly config: DaemonConfigClient["config"];
+  readonly providers: DaemonConfigClient["providers"] = {
+    listModels: async () => {
+      this.listModelsCalls++;
+      return this.models();
+    },
+  };
 
   constructor(initial: readonly AgentProfileLike[] = []) {
     this.profiles = [...initial];
@@ -420,5 +429,99 @@ test("onSettingsChanged with invalid settings clears the armed timer", async () 
   assert.equal(harness.scheduler.status().nextRunAt, null);
   assert.equal(harness.fetchUrls.length, fetchesBefore);
   assert.strictEqual(requireLastRun(harness.scheduler), startupRun);
+  await harness.scheduler.dispose();
+});
+
+const HEAVY_MODEL = fixtureTiers(FIXTURE, "go", "general").heavy;
+
+function thinkingModels(levels: Record<string, string[] | null>): ProviderModels {
+  return {
+    models: Object.entries(levels).map(([id, ids]) => ({
+      id,
+      thinkingOptions: ids === null ? null : ids.map((optionId) => ({ id: optionId })),
+    })),
+  };
+}
+
+function staleHeavy(thinkingOptionId: string): AgentProfileLike {
+  return {
+    id: "opencode-go-heavy",
+    name: "My Heavy",
+    provider: OPENCODE_PROVIDER,
+    model: "opencode-go/old-heavy-model",
+    thinkingOptionId,
+    options: { auto_accept: true },
+  };
+}
+
+async function syncStaleHeavy(
+  thinkingOptionId: string,
+  models: () => Promise<ProviderModels>,
+): Promise<{ heavy: AgentProfileLike; run: RunResult; harness: Harness }> {
+  const harness = makeHarness({ initialProfiles: [staleHeavy(thinkingOptionId)] });
+  harness.daemon.models = models;
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+  const heavy = harness.daemon.profiles.find((profile) => profile.id === "opencode-go-heavy");
+  if (!heavy) throw new Error("heavy profile missing");
+  const run = requireLastRun(harness.scheduler);
+  await harness.scheduler.dispose();
+  return { heavy, run, harness };
+}
+
+test("model change resets a thinking level the new model does not offer", async () => {
+  const { heavy, run, harness } = await syncStaleHeavy("max", async () =>
+    thinkingModels({ [HEAVY_MODEL]: ["default", "low", "high"] }),
+  );
+  assert.equal(harness.daemon.listModelsCalls, 1);
+  assert.equal(heavy.model, HEAVY_MODEL);
+  assert.equal("thinkingOptionId" in heavy, false);
+  assert.deepEqual(heavy.options, { auto_accept: true });
+  assert.equal(heavy.name, "My Heavy");
+  const change = run.changes.find((entry) => entry.id === "opencode-go-heavy");
+  assert.equal(change?.droppedThinkingOptionId, "max");
+  assert.match(run.message, /thinking level max unsupported/);
+});
+
+test("model change keeps a thinking level the new model offers", async () => {
+  const { heavy, run } = await syncStaleHeavy("high", async () =>
+    thinkingModels({ [HEAVY_MODEL]: ["default", "high"] }),
+  );
+  assert.equal(heavy.thinkingOptionId, "high");
+  const change = run.changes.find((entry) => entry.id === "opencode-go-heavy");
+  assert.equal(change !== undefined && "droppedThinkingOptionId" in change, false);
+});
+
+test("a model with no thinking levels drops the kept level", async () => {
+  const { heavy } = await syncStaleHeavy("high", async () => thinkingModels({ [HEAVY_MODEL]: null }));
+  assert.equal("thinkingOptionId" in heavy, false);
+});
+
+test("a model missing from the catalog keeps the thinking level", async () => {
+  const { heavy } = await syncStaleHeavy("max", async () => thinkingModels({}));
+  assert.equal(heavy.thinkingOptionId, "max");
+  assert.equal(heavy.model, HEAVY_MODEL);
+});
+
+test("a failed model lookup keeps the thinking level and still syncs the model", async () => {
+  for (const models of [
+    async (): Promise<ProviderModels> => {
+      throw new Error("provider offline");
+    },
+    async (): Promise<ProviderModels> => ({ models: null, error: "provider offline" }),
+  ]) {
+    const { heavy, run } = await syncStaleHeavy("max", models);
+    assert.equal(heavy.thinkingOptionId, "max");
+    assert.equal(heavy.model, HEAVY_MODEL);
+    assert.equal(run.outcome, "updated");
+  }
+});
+
+test("the model catalog is not read when no profile with a thinking level changes model", async () => {
+  const harness = makeHarness();
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+  await harness.scheduler.runNow();
+  assert.equal(harness.daemon.listModelsCalls, 0);
   await harness.scheduler.dispose();
 });
