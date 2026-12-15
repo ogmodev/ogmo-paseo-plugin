@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OGMO for Paseo</title>
+<meta name="description" content="Paseo plugin that keeps four Paseo agent profiles on the OpenCode Go models OGMO selects.">
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
+  code, pre { font-size: 0.95em; }
+  pre { overflow-x: auto; padding: 0.75rem; border: 1px solid #8884; border-radius: 4px; }
+</style>
+</head>
+<body>
+<p><a href="/">OGMO</a></p>
+<h1>OGMO for Paseo</h1>
+<p>A <a href="https://paseo.sh">Paseo</a> plugin that keeps four agent profiles on the OpenCode Go models that the <a href="/ogmo/">OGMO optimizer</a> selects for your plan and workload.</p>
+<ul>
+  <li>Manages the profiles <code>opencode-go-heavy</code>, <code>opencode-go-balanced</code>, <code>opencode-go-light</code> and <code>opencode-go-free</code>.</li>
+  <li>Reads the published picks at <a href="/ogmo/select.json"><code>ogmo.dev/ogmo/select.json</code></a> for the Go, Go Plus or Go Teams plan and the General, Engineering or Fast workload.</li>
+  <li>Syncs every 4 hours by default, when its settings change, and on demand. It changes only the provider and model of the managed profiles.</li>
+  <li>Sends one HTTPS GET per sync, with no credentials and no telemetry.</li>
+</ul>
+<h2>Install</h2>
+<p>Requires Paseo 0.20.1 or later and the OpenCode provider with OpenCode Go access.</p>
+<pre><code>paseo plugin add git:ogmodev/ogmo-paseo-plugin</code></pre>
+<p>Choose the plan and workload in Settings &gt; Plugins &gt; OGMO for Paseo.</p>
+<p>Source and documentation: <a href="https://github.com/ogmodev/ogmo-paseo-plugin">github.com/ogmodev/ogmo-paseo-plugin</a></p>
+</body>
+</html>
