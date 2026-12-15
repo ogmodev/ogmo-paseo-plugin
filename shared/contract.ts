@@ -45,6 +45,7 @@ export const profileChangeSchema = z.object({
   action: z.enum(["created", "updated"]),
   from: z.string().nullable(),
   to: z.string(),
+  droppedThinkingOptionId: z.string().optional(),
 });
 
 export type ProfileChange = z.infer<typeof profileChangeSchema>;
