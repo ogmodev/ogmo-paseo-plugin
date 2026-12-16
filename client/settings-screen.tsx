@@ -17,13 +17,18 @@ import {
   DEFAULT_INTERVAL_HOURS,
   PLANS,
   TIERS,
+  TIER_PROFILES,
   WORKLOADS,
   statusRpc,
   syncNowRpc,
   syncSettings,
   type Plan,
+  type Tier,
+  type TierOverrides,
+  type TierProfile,
   type Workload,
 } from "../shared/contract";
+import { TIER_PROFILE_MAPS, resolveTierMap } from "../shared/profiles";
 
 const PLAN_LABELS: Record<Plan, string> = {
   go: "Go",
@@ -48,6 +53,42 @@ const WORKLOAD_OPTIONS: readonly { label: string; value: Workload }[] = WORKLOAD
     value: workload,
   }),
 );
+
+const TIER_LABELS: Record<Tier, string> = {
+  heavy: "Heavy",
+  balanced: "Balanced",
+  light: "Light",
+  free: "Free",
+};
+
+const TIER_OPTIONS: readonly { label: string; value: Tier }[] = TIERS.map((tier) => ({
+  label: TIER_LABELS[tier],
+  value: tier,
+}));
+
+const TIER_PROFILE_LABELS: Record<TierProfile, string> = {
+  standard: "Standard (default)",
+  budget: "Budget — one tier down",
+  free: "Free — every profile",
+};
+
+const TIER_PROFILE_OPTIONS: readonly { label: string; value: TierProfile }[] = TIER_PROFILES.map(
+  (profile) => ({
+    label: TIER_PROFILE_LABELS[profile],
+    value: profile,
+  }),
+);
+
+function describeTierMapping(
+  tierProfile: TierProfile,
+  tierOverrides: TierOverrides,
+): string {
+  const label = TIER_PROFILE_LABELS[tierProfile];
+  const overrides = TIERS.filter((tier) => tierOverrides[tier] !== undefined).map(
+    (tier) => `${TIER_LABELS[tier]} carries ${TIER_LABELS[tierOverrides[tier] as Tier]}`,
+  );
+  return overrides.length > 0 ? `${label}; ${overrides.join(", ")}` : label;
+}
 
 const SYNC_INTERVAL_OPTIONS = [1, 2, 4, 6, 8, 12, 24, 48, 168] as const;
 
@@ -153,6 +194,24 @@ export function SyncSettingsScreen(props: PluginSurfaceProps) {
         : "Not scheduled";
   const syncNowErrorMessage = syncNow.error ? toErrorMessage(syncNow.error) : null;
 
+  const presetTierMap = TIER_PROFILE_MAPS[settings.values.tierProfile];
+  const effectiveTierMap = resolveTierMap(
+    settings.values.tierProfile,
+    settings.values.tierOverrides,
+  );
+
+  const handleTierOverride = (tier: Tier, value: Tier) => {
+    const tierOverrides: TierOverrides = { ...settings.values.tierOverrides };
+    // Picking the preset's own tier clears the override, so switching presets
+    // later starts cleanly from the new preset mapping.
+    if (value === presetTierMap[tier]) {
+      delete tierOverrides[tier];
+    } else {
+      tierOverrides[tier] = value;
+    }
+    void settings.save({ ...settings.values, tierOverrides }, settings.revision);
+  };
+
   const handleSavePayloadUrl = () => {
     const draft = payloadUrlRef.current?.getText() ?? "";
     if (!draft.startsWith("https://")) {
@@ -189,6 +248,31 @@ export function SyncSettingsScreen(props: PluginSurfaceProps) {
               void settings.save({ ...settings.values, workload }, settings.revision);
             }}
           />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Tier mapping">
+        <SettingsCard>
+          <SettingsSelect
+            label="Mapping profile"
+            hint="Which tier's model each profile carries. Standard is identity: the Heavy profile carries the heavy model, Balanced carries balanced, and so on. Budget carries one tier down; Free puts every profile on the free model. The per-tier picks below override the profile."
+            value={settings.values.tierProfile}
+            options={TIER_PROFILE_OPTIONS}
+            onValueChange={(tierProfile) => {
+              void settings.save({ ...settings.values, tierProfile }, settings.revision);
+            }}
+          />
+          {TIERS.map((tier) => (
+            <SettingsSelect
+              key={tier}
+              label={`${TIER_LABELS[tier]} profile carries`}
+              value={effectiveTierMap[tier]}
+              options={TIER_OPTIONS}
+              onValueChange={(value) => {
+                handleTierOverride(tier, value);
+              }}
+            />
+          ))}
         </SettingsCard>
       </SettingsSection>
 
@@ -250,6 +334,13 @@ export function SyncSettingsScreen(props: PluginSurfaceProps) {
               <SettingsRow label="Result">
                 <Text style={{ color: theme.colors.foreground }}>
                   {lastRun ? lastRun.message : "No sync yet"}
+                </Text>
+              </SettingsRow>
+              <SettingsRow label="Tier mapping">
+                <Text style={{ color: theme.colors.foreground }}>
+                  {lastRun
+                    ? describeTierMapping(lastRun.tierProfile, lastRun.tierOverrides)
+                    : "No sync yet"}
                 </Text>
               </SettingsRow>
               <SettingsRow label="Models">

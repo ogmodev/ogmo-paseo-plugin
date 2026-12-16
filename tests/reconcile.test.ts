@@ -46,6 +46,172 @@ test("empty list creates the four managed profiles with plugin defaults and no m
   }
 });
 
+test("notesByTier supplies creation notes and refreshes notes-only drift", () => {
+  const generated = "Generated notes with plan, allocations, rates, and burn.";
+  const created = reconcileProfiles<AgentProfileLike>([], TIERS, {
+    notesByTier: { heavy: generated },
+  });
+  assert.equal(managedById(created.profiles, "opencode-go-heavy").notes, generated);
+  assert.equal(
+    managedById(created.profiles, "opencode-go-balanced").notes,
+    MANAGED_PROFILES[1]?.notes,
+  );
+
+  const stale: AgentProfileLike = {
+    id: "opencode-go-heavy",
+    name: "My Heavy",
+    provider: OPENCODE_PROVIDER,
+    model: TIERS.heavy,
+    modeId: "plan",
+    notes: "stale notes",
+  };
+  const refreshed = reconcileProfiles<AgentProfileLike>([stale], TIERS, {
+    notesByTier: { heavy: generated },
+  });
+  const heavy = managedById(refreshed.profiles, "opencode-go-heavy");
+  assert.equal(heavy.notes, generated);
+  assert.equal(heavy.name, "My Heavy");
+  assert.equal(heavy.modeId, "plan");
+  assert.equal(heavy.model, TIERS.heavy);
+  const change = changeById(refreshed.changes, "opencode-go-heavy");
+  assert.equal(change.action, "updated");
+  assert.equal(change.notesChanged, true);
+  assert.equal(change.from, TIERS.heavy);
+  assert.equal(change.to, TIERS.heavy);
+
+  const again = reconcileProfiles(refreshed.profiles, TIERS, {
+    notesByTier: { heavy: generated },
+  });
+  assert.deepEqual(
+    again.changes.filter((entry) => entry.id === "opencode-go-heavy"),
+    [],
+  );
+});
+
+const SEED_SUPPORT = (model: string): readonly string[] | undefined =>
+  ({ [TIERS.heavy]: ["default", "low", "max"], [TIERS.free]: [] })[model];
+
+test("seeding gives created profiles auto-accept and the highest thinking level", () => {
+  const { profiles, changes } = reconcileProfiles<AgentProfileLike>([], TIERS, {
+    thinkingSupport: SEED_SUPPORT,
+    seedAutoAccept: true,
+    seedHighestThinking: true,
+  });
+  const heavy = managedById(profiles, "opencode-go-heavy");
+  assert.deepEqual(heavy.options, { auto_accept: true });
+  assert.equal(heavy.thinkingOptionId, "max");
+  assert.equal("modeId" in heavy, false);
+  const heavyChange = changeById(changes, "opencode-go-heavy");
+  assert.equal(heavyChange.seededAutoAccept, true);
+  assert.equal(heavyChange.seededThinkingOptionId, "max");
+  // A model with no levels seeds auto-accept only; an unknown model seeds no thinking.
+  const free = managedById(profiles, "opencode-go-free");
+  assert.deepEqual(free.options, { auto_accept: true });
+  assert.equal("thinkingOptionId" in free, false);
+  assert.equal("thinkingOptionId" in managedById(profiles, "opencode-go-balanced"), false);
+
+  const again = reconcileProfiles(profiles, TIERS, {
+    thinkingSupport: SEED_SUPPORT,
+    seedAutoAccept: true,
+    seedHighestThinking: true,
+  });
+  assert.deepEqual(again.changes, []);
+  assert.deepEqual(again.profiles, profiles);
+});
+
+test("seeding fills unset auto-accept and thinking on existing profiles but never overwrites set ones", () => {
+  const unset: AgentProfileLike = {
+    id: "opencode-go-heavy",
+    name: "Heavy",
+    provider: OPENCODE_PROVIDER,
+    model: TIERS.heavy,
+    options: { temperature: 0.2 },
+  };
+  const filled = reconcileProfiles<AgentProfileLike>([unset], TIERS, {
+    thinkingSupport: SEED_SUPPORT,
+    seedAutoAccept: true,
+    seedHighestThinking: true,
+  });
+  const filledHeavy = managedById(filled.profiles, "opencode-go-heavy");
+  assert.deepEqual(filledHeavy.options, { temperature: 0.2, auto_accept: true });
+  assert.equal(filledHeavy.thinkingOptionId, "max");
+  const fillChange = changeById(filled.changes, "opencode-go-heavy");
+  assert.equal(fillChange.action, "updated");
+  assert.equal(fillChange.from, TIERS.heavy);
+  assert.equal(fillChange.seededAutoAccept, true);
+  assert.equal(fillChange.seededThinkingOptionId, "max");
+
+  const preset: AgentProfileLike = {
+    id: "opencode-go-heavy",
+    name: "Heavy",
+    provider: OPENCODE_PROVIDER,
+    model: TIERS.heavy,
+    modeId: "plan",
+    thinkingOptionId: "low",
+    options: { auto_accept: false },
+  };
+  const kept = reconcileProfiles<AgentProfileLike>([preset], TIERS, {
+    thinkingSupport: SEED_SUPPORT,
+    seedAutoAccept: true,
+    seedHighestThinking: true,
+  });
+  const keptChanges = kept.changes.filter((change) => change.id === "opencode-go-heavy");
+  assert.deepEqual(keptChanges, []);
+  assert.equal(managedById(kept.profiles, "opencode-go-heavy").modeId, "plan");
+  assert.equal(managedById(kept.profiles, "opencode-go-heavy").thinkingOptionId, "low");
+  assert.deepEqual(managedById(kept.profiles, "opencode-go-heavy").options, {
+    auto_accept: false,
+  });
+});
+
+test("a dropped unsupported thinking level is reseeded with the new model's highest", () => {
+  const stale: AgentProfileLike = {
+    id: "opencode-go-heavy",
+    name: "Heavy",
+    provider: OPENCODE_PROVIDER,
+    model: "opencode-go/old-heavy-model",
+    thinkingOptionId: "max",
+  };
+  const support = (model: string): readonly string[] | undefined =>
+    model === TIERS.heavy ? ["default", "low", "high"] : undefined;
+  const { profiles, changes } = reconcileProfiles<AgentProfileLike>([stale], TIERS, {
+    thinkingSupport: support,
+    seedAutoAccept: true,
+    seedHighestThinking: true,
+  });
+  const heavy = managedById(profiles, "opencode-go-heavy");
+  assert.equal(heavy.thinkingOptionId, "high");
+  assert.deepEqual(heavy.options, { auto_accept: true });
+  const change = changeById(changes, "opencode-go-heavy");
+  assert.equal(change.droppedThinkingOptionId, "max");
+  assert.equal(change.seededThinkingOptionId, "high");
+  assert.equal(change.seededAutoAccept, true);
+});
+
+test("a profile moved back from another provider reseeds auto-accept and thinking", () => {
+  const moved: AgentProfileLike = {
+    id: "opencode-go-balanced",
+    name: "Balanced",
+    provider: "anthropic",
+    model: "claude-old",
+    modeId: "claude-mode",
+    thinkingOptionId: "max",
+    options: { temperature: 0.7 },
+  };
+  const support = (model: string): readonly string[] | undefined =>
+    model === TIERS.balanced ? ["default", "medium", "high"] : undefined;
+  const { profiles } = reconcileProfiles<AgentProfileLike>([moved], TIERS, {
+    thinkingSupport: support,
+    seedAutoAccept: true,
+    seedHighestThinking: true,
+  });
+  const balanced = managedById(profiles, "opencode-go-balanced");
+  assert.equal(balanced.provider, OPENCODE_PROVIDER);
+  assert.equal("modeId" in balanced, false);
+  assert.deepEqual(balanced.options, { auto_accept: true });
+  assert.equal(balanced.thinkingOptionId, "high");
+});
+
 test("a second run on the output changes nothing (idempotence)", () => {
   const first = reconcileProfiles<AgentProfileLike>([], TIERS);
   const second = reconcileProfiles(first.profiles, TIERS);

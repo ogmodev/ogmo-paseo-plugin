@@ -4,9 +4,9 @@ This plugin keeps four Paseo agent profiles on the OpenCode Go models that the [
 
 ## How it works
 
-The plugin fetches the payload, reads `plans.<plan>.profiles.<workload>.tiers`, and applies the heavy, balanced, light, and free model ids. It runs on a schedule, when plan, workload, or payload URL settings change, and when you choose Sync now. The default interval is 4 hours. You can set 1 hour to 1 week (168 hours). Runs are idempotent. Unchanged models cause no config write.
+The plugin fetches the payload, reads `plans.<plan>.profiles.<workload>.tiers`, and applies the heavy, balanced, light, and free model ids through the tier mapping. The mapping is Standard by default (identity: each profile carries its own tier's model), Budget (each profile one tier down, clamped at free), or Free (every profile on the free model), with optional per-tier overrides on top. It runs on a schedule, when plan, workload, tier mapping, or payload URL settings change, and when you choose Sync now. The default interval is 4 hours. You can set 1 hour to 1 week (168 hours). Runs are idempotent. Unchanged models and notes cause no config write.
 
-Existing profiles keep your name, mode, thinking level, options, and notes. The plugin manages only provider and model on existing profiles. When a profile moves to a new model that does not offer its thinking level, the plugin clears that level so the model's default applies. If you moved a managed profile to another provider, the plugin moves it back to OpenCode and drops that provider's mode, thinking level, and options. It never changes other profiles. New profiles start with plugin default names and tier notes and no mode, so they use the OpenCode provider's default mode.
+Existing profiles keep your name, mode, thinking level, and options when they set them. The plugin manages provider, model, and notes on existing managed profiles. Managed profiles that do not set the auto-accept permission toggle are seeded with auto-accept on, and profiles that do not set a thinking level are seeded with the highest level the carried model offers. Seeding never overwrites a value a profile already sets: an explicit auto-accept off stays off. Notes are regenerated on every sync so the when-to-use guidance always includes your plan, the carried model's dollar allocations per window (5-hour session, weekly, monthly), request rates, and burn rates, plus advice to consider whether the burn is worth it before delegating. Custom notes on managed profiles are replaced; put personal guidance on your own profiles instead. When a profile moves to a new model that does not offer its thinking level, the plugin drops that level and seeds the highest level the new model offers. If you moved a managed profile to another provider, the plugin moves it back to OpenCode and drops that provider's mode, thinking level, and options. It never changes other profiles. New profiles start with plugin default names, generated tier notes, auto-accept on, and the seeded thinking level when the model catalog offers one.
 
 Failures appear in the settings Status section. Failures also send a Paseo notification.
 
@@ -22,12 +22,13 @@ Choose plan and workload in plugin settings. Settings apply to the host. Default
 
 - Plan: Go (default), Go Plus, or Go Teams.
 - Workload: General (default), Engineering, or Fast.
+- Tier mapping: Standard (default, identity), Budget (one tier down), or Free (every profile on the free model), with per-tier overrides. The mapping changes only which model each profile carries; profile names are unchanged, and the regenerated notes quote the carried model's figures.
 - Schedule: on (default) or off.
 - Interval: 1 to 168 hours, default 4 hours.
 - Payload URL: HTTPS URL. Default is `https://ogmo.dev/ogmo/select.json`.
 - Sync now: fetch the payload and apply tiers now.
 
-The plugin creates missing managed profiles. It updates provider and model on existing managed profiles. It leaves other profiles and your other profile fields unchanged. It writes nothing when tiers already match.
+The plugin creates missing managed profiles. It updates provider, model, and notes on existing managed profiles, and seeds auto-accept and thinking level only where a managed profile does not set them. It leaves other profiles and your other profile fields unchanged. It writes nothing when tiers and notes already match.
 
 ## Data read and permissions
 
@@ -39,4 +40,4 @@ Paseo gives plugin server code its daemon client only inside RPC and hook handle
 
 The plugin reads schema version 1 payloads only. Payload URLs must use HTTPS. Requests time out after 20 seconds and stop at 5 MB. Redirects are followed only to HTTPS locations, at most 3 times. Each model id must match `opencode-go/<slug>`. Invalid payloads fail the run and change nothing.
 
-The daemon config API has no compare-and-swap. A sync reads the profile list and writes it back, so a profile edit saved from another client in the same instant can be overwritten. Writes happen only when a managed model changes.
+The daemon config API has no compare-and-swap. A sync reads the profile list and writes it back, so a profile edit saved from another client in the same instant can be overwritten. Writes happen only when a managed model or its notes change.
