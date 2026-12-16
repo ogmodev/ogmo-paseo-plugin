@@ -4,10 +4,22 @@ import { z } from "zod";
 export const PLANS = ["go", "go-plus", "go-teams"] as const;
 export const WORKLOADS = ["general", "engineering", "fast"] as const;
 export const TIERS = ["heavy", "balanced", "light", "free"] as const;
+export const TIER_PROFILES = ["standard", "budget", "free"] as const;
 
 export type Plan = (typeof PLANS)[number];
 export type Workload = (typeof WORKLOADS)[number];
 export type Tier = (typeof TIERS)[number];
+export type TierProfile = (typeof TIER_PROFILES)[number];
+
+/** Per-profile-tier OGMO tier overrides layered on top of a tier profile. */
+export const tierOverridesSchema = z.object({
+  heavy: z.enum(TIERS).optional(),
+  balanced: z.enum(TIERS).optional(),
+  light: z.enum(TIERS).optional(),
+  free: z.enum(TIERS).optional(),
+});
+
+export type TierOverrides = z.output<typeof tierOverridesSchema>;
 
 export const DEFAULT_PAYLOAD_URL =
   "https://ogmo.dev/ogmo/select.json";
@@ -23,6 +35,8 @@ export const syncSettings = defineSettings({
     scheduleEnabled: z.boolean().default(true),
     plan: z.enum(PLANS).default("go"),
     workload: z.enum(WORKLOADS).default("general"),
+    tierProfile: z.enum(TIER_PROFILES).default("standard"),
+    tierOverrides: tierOverridesSchema.default({}),
     intervalHours: z
       .number()
       .int()
@@ -46,6 +60,9 @@ export const profileChangeSchema = z.object({
   from: z.string().nullable(),
   to: z.string(),
   droppedThinkingOptionId: z.string().optional(),
+  notesChanged: z.boolean().optional(),
+  seededAutoAccept: z.boolean().optional(),
+  seededThinkingOptionId: z.string().optional(),
 });
 
 export type ProfileChange = z.infer<typeof profileChangeSchema>;
@@ -57,6 +74,8 @@ export const runResultSchema = z.object({
   message: z.string(),
   plan: z.enum(PLANS),
   workload: z.enum(WORKLOADS),
+  tierProfile: z.enum(TIER_PROFILES),
+  tierOverrides: tierOverridesSchema,
   payloadGeneratedAt: z.string().nullable(),
   tiers: z.record(z.enum(TIERS), z.string()).nullable(),
   changes: z.array(profileChangeSchema),

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { TIERS, type Plan, type Tier, type Workload } from "../shared/contract";
+import type { TierStats } from "../shared/profiles";
 
 export const SUPPORTED_SCHEMA_VERSION = 1;
 // Sync now awaits the whole run inside a client RPC that times out after 60 seconds, so
@@ -25,7 +26,30 @@ const tiersSchema = z.object({
 const selectionSchema = z.object({
   tiers: tiersSchema,
   generated_at: z.string().optional(),
+  // Explanations enrich profile notes only, so they stay unparsed here and
+  // are read leniently per tier below; a payload without them still syncs.
+  explanations: z.unknown().optional(),
 });
+
+const tierExplanationSchema = z.object({
+  monthly_allowance: z.union([z.number(), z.literal("unlimited"), z.null()]).optional(),
+  turn_cost_usd: z.number().nullable().optional(),
+  quota_burn_pct: z.number().nullable().optional(),
+  requests_per_5h: z.union([z.number(), z.literal("unlimited"), z.null()]).optional(),
+  requests_per_month: z.union([z.number(), z.literal("unlimited"), z.null()]).optional(),
+});
+
+function parseTierStats(raw: unknown): TierStats | null {
+  const parsed = tierExplanationSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  return {
+    monthlyAllowance: parsed.data.monthly_allowance ?? null,
+    turnCostUsd: parsed.data.turn_cost_usd ?? null,
+    quotaBurnPct: parsed.data.quota_burn_pct ?? null,
+    requestsPer5h: parsed.data.requests_per_5h ?? null,
+    requestsPerMonth: parsed.data.requests_per_month ?? null,
+  };
+}
 
 const planSchema = z.object({
   tiers: z.unknown().optional(),
@@ -44,6 +68,8 @@ export type TierModels = Record<Tier, string>;
 export interface Selection {
   tiers: TierModels;
   generatedAt: string | null;
+  /** Per-tier model economics from `explanations`; `null` where the payload publishes none. */
+  stats: Record<Tier, TierStats | null>;
 }
 
 export class PayloadError extends Error {
@@ -103,9 +129,19 @@ export function selectTiers(raw: unknown, plan: Plan, workload: Workload): Selec
   }
 
   const tiers = Object.fromEntries(TIERS.map((tier) => [tier, selection.tiers[tier]])) as TierModels;
+  const explanations =
+    selection.explanations !== null &&
+    typeof selection.explanations === "object" &&
+    !Array.isArray(selection.explanations)
+      ? (selection.explanations as Record<string, unknown>)
+      : {};
+  const stats = Object.fromEntries(
+    TIERS.map((tier) => [tier, parseTierStats(explanations[tier])]),
+  ) as Record<Tier, TierStats | null>;
   return {
     tiers,
     generatedAt: selection.generated_at ?? payload.data.generated_at ?? null,
+    stats,
   };
 }
 

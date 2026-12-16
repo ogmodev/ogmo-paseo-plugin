@@ -3,7 +3,14 @@ import type {
   RunResult,
   SyncSettings,
   SyncStatus,
+  Tier,
 } from "../shared/contract";
+import {
+  MANAGED_PROFILES,
+  applyTierMap,
+  buildProfileNotes,
+  resolveTierMap,
+} from "../shared/profiles";
 import { selectTiers, type TierModels } from "./payload";
 import {
   needsThinkingSupport,
@@ -58,7 +65,13 @@ export interface SchedulerDeps {
 type Trigger = RunResult["trigger"];
 
 function selectionKey(settings: SyncSettings): string {
-  return JSON.stringify([settings.plan, settings.workload, settings.payloadUrl]);
+  // Keyed on the effective map so redundant overrides do not trigger a sync.
+  return JSON.stringify([
+    settings.plan,
+    settings.workload,
+    settings.payloadUrl,
+    resolveTierMap(settings.tierProfile, settings.tierOverrides),
+  ]);
 }
 
 function describeChanges(changes: readonly ProfileChange[]): string {
@@ -70,6 +83,12 @@ function describeChanges(changes: readonly ProfileChange[]): string {
             change.droppedThinkingOptionId === undefined
               ? ""
               : `, thinking level ${change.droppedThinkingOptionId} unsupported so reset to the model default`
+          }${change.notesChanged ? ", notes refreshed" : ""}${
+            change.seededAutoAccept ? ", auto-accept seeded" : ""
+          }${
+            change.seededThinkingOptionId === undefined
+              ? ""
+              : `, thinking level ${change.seededThinkingOptionId} seeded`
           }`,
     )
     .join("; ");
@@ -130,7 +149,7 @@ export class ProfileSyncScheduler {
       .catch((error: unknown) => this.deps.log(`Startup sync failed: ${String(error)}`));
   }
 
-  /** Re-reads settings. A changed plan, workload, or URL syncs at once; other changes only reschedule. */
+  /** Re-reads settings. A changed plan, workload, tier mapping, or URL syncs at once; other changes only reschedule. */
   async onSettingsChanged(): Promise<void> {
     const previous = this.settings;
     await this.refreshSettings();
@@ -228,6 +247,8 @@ export class ProfileSyncScheduler {
       trigger,
       plan: settings?.plan ?? "go",
       workload: settings?.workload ?? "general",
+      tierProfile: settings?.tierProfile ?? "standard",
+      tierOverrides: settings?.tierOverrides ?? {},
     } as const;
 
     const fail = async (message: string, tiers: TierModels | null, generatedAt: string | null) => {
@@ -263,13 +284,32 @@ export class ProfileSyncScheduler {
 
     let tiers: TierModels;
     let generatedAt: string | null;
+    let notesByTier: Partial<Record<Tier, string>>;
     try {
       const selection = selectTiers(
         await this.deps.fetchPayload(settings.payloadUrl),
         settings.plan,
         settings.workload,
       );
-      tiers = selection.tiers;
+      // The tier mapping picks which payload tier's model each profile carries,
+      // so every tier below is the effective (post-mapping) model per profile,
+      // and each profile's notes quote its carried model's economics.
+      const tierMap = resolveTierMap(settings.tierProfile, settings.tierOverrides);
+      tiers = applyTierMap(selection.tiers, tierMap);
+      notesByTier = Object.fromEntries(
+        MANAGED_PROFILES.map((definition) => {
+          const effectiveTier = tierMap[definition.tier];
+          return [
+            definition.tier,
+            buildProfileNotes(definition, {
+              plan: settings.plan,
+              effectiveTier,
+              model: tiers[definition.tier],
+              stats: selection.stats[effectiveTier],
+            }),
+          ];
+        }),
+      );
       generatedAt = selection.generatedAt;
     } catch (error) {
       return fail(error instanceof Error ? error.message : String(error), null, null);
@@ -281,7 +321,12 @@ export class ProfileSyncScheduler {
       const thinkingSupport = needsThinkingSupport(current, tiers)
         ? await this.readThinkingSupport(this.paseo)
         : undefined;
-      const { profiles, changes } = reconcileProfiles(current, tiers, thinkingSupport);
+      const { profiles, changes } = reconcileProfiles(current, tiers, {
+        thinkingSupport,
+        notesByTier,
+        seedAutoAccept: true,
+        seedHighestThinking: true,
+      });
       if (changes.length === 0) {
         const message = "All four profiles already match the payload";
         this.deps.log(`${message} (${trigger})`);

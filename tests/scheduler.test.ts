@@ -28,6 +28,8 @@ function makeSettings(overrides: Partial<SyncSettings> = {}): SyncSettings {
     scheduleEnabled: true,
     plan: "go",
     workload: "general",
+    tierProfile: "standard",
+    tierOverrides: {},
     intervalHours: 4,
     payloadUrl: DEFAULT_PAYLOAD_URL,
   };
@@ -211,7 +213,11 @@ test("attach triggers one startup run that patches once", async () => {
   );
   for (const profile of harness.daemon.profiles) {
     assert.equal(profile.provider, OPENCODE_PROVIDER);
+    // Created profiles are seeded with auto-accept; the fake catalog lists
+    // no models, so no thinking level can be seeded, and no mode is set.
+    assert.deepEqual(profile.options, { auto_accept: true });
     assert.equal("modeId" in profile, false);
+    assert.equal("thinkingOptionId" in profile, false);
   }
   const last = requireLastRun(harness.scheduler);
   assert.equal(last.outcome, "updated");
@@ -305,6 +311,110 @@ test("onSettingsChanged: plan change runs immediately, interval-only change only
   assert.strictEqual(requireLastRun(harness.scheduler), settingsRun);
   assert.equal(harness.timers.lastDelay, 9 * HOUR_MS);
   assert.equal(harness.timers.activeCount, 1);
+  await harness.scheduler.dispose();
+});
+
+function profileModel(profiles: readonly AgentProfileLike[], id: string): string | undefined {
+  return profiles.find((profile) => profile.id === id)?.model;
+}
+
+test("budget tier mapping ratchets every profile one tier down", async () => {
+  const payloadTiers = fixtureTiers(FIXTURE, "go", "general");
+  const harness = makeHarness({ settings: makeSettings({ tierProfile: "budget" }) });
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+  assert.equal(profileModel(harness.daemon.profiles, "opencode-go-heavy"), payloadTiers.balanced);
+  assert.equal(profileModel(harness.daemon.profiles, "opencode-go-balanced"), payloadTiers.light);
+  assert.equal(profileModel(harness.daemon.profiles, "opencode-go-light"), payloadTiers.free);
+  assert.equal(profileModel(harness.daemon.profiles, "opencode-go-free"), payloadTiers.free);
+  const last = requireLastRun(harness.scheduler);
+  assert.equal(last.tierProfile, "budget");
+  assert.deepEqual(last.tierOverrides, {});
+  assert.deepEqual(last.tiers, {
+    heavy: payloadTiers.balanced,
+    balanced: payloadTiers.light,
+    light: payloadTiers.free,
+    free: payloadTiers.free,
+  });
+  await harness.scheduler.dispose();
+});
+
+test("a tier override wins over the budget profile for that tier", async () => {
+  const payloadTiers = fixtureTiers(FIXTURE, "go", "general");
+  const harness = makeHarness({
+    settings: makeSettings({ tierProfile: "budget", tierOverrides: { heavy: "heavy" } }),
+  });
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+  assert.equal(profileModel(harness.daemon.profiles, "opencode-go-heavy"), payloadTiers.heavy);
+  assert.equal(profileModel(harness.daemon.profiles, "opencode-go-balanced"), payloadTiers.light);
+  const last = requireLastRun(harness.scheduler);
+  assert.deepEqual(last.tierOverrides, { heavy: "heavy" });
+  await harness.scheduler.dispose();
+});
+
+test("onSettingsChanged: tier mapping change runs immediately", async () => {
+  const payloadTiers = fixtureTiers(FIXTURE, "go", "general");
+  const harness = makeHarness({ settings: makeSettings({ tierProfile: "standard" }) });
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+  assert.equal(harness.fetchUrls.length, 1);
+  assert.equal(profileModel(harness.daemon.profiles, "opencode-go-heavy"), payloadTiers.heavy);
+
+  harness.setSettings(makeSettings({ tierProfile: "budget" }));
+  await harness.scheduler.onSettingsChanged();
+  await flush();
+  assert.equal(harness.fetchUrls.length, 2);
+  const settingsRun = requireLastRun(harness.scheduler);
+  assert.equal(settingsRun.trigger, "settings");
+  assert.equal(settingsRun.tierProfile, "budget");
+  assert.equal(
+    profileModel(harness.daemon.profiles, "opencode-go-heavy"),
+    payloadTiers.balanced,
+  );
+  await harness.scheduler.dispose();
+});
+
+function profileNotes(profiles: readonly AgentProfileLike[], id: string): string {
+  const found = profiles.find((profile) => profile.id === id);
+  if (!found || typeof found.notes !== "string") throw new Error(`no notes on ${id}`);
+  return found.notes;
+}
+
+test("created profile notes carry plan, allocations, rates, burn, and the worth-it advice", async () => {
+  const harness = makeHarness();
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+  const heavyNotes = profileNotes(harness.daemon.profiles, "opencode-go-heavy");
+  assert.match(heavyNotes, /On the Go plan/);
+  assert.match(heavyNotes, /\$3\.00 per 5-hour session window/);
+  assert.match(heavyNotes, /\$7\.50 per week/);
+  assert.match(heavyNotes, /\$15\.00 per month/);
+  assert.match(heavyNotes, /790 requests per 5 hours/);
+  assert.match(heavyNotes, /3950 requests per month/);
+  assert.match(heavyNotes, /25\.32% of the monthly allowance per 1,000 requests/);
+  assert.match(heavyNotes, /consider whether the quota burn is worth it/);
+  const freeNotes = profileNotes(harness.daemon.profiles, "opencode-go-free");
+  assert.match(freeNotes, /No dollar allowance on Go/);
+  assert.match(freeNotes, /unlimited requests per 5 hours/);
+  await harness.scheduler.dispose();
+});
+
+test("budget notes quote the carried model's economics, and a plan change refreshes them", async () => {
+  const harness = makeHarness({ settings: makeSettings({ tierProfile: "budget" }) });
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+  const heavyNotes = profileNotes(harness.daemon.profiles, "opencode-go-heavy");
+  assert.match(heavyNotes, /the balanced tier model/);
+  assert.match(heavyNotes, /No dollar allowance on Go/);
+
+  harness.setSettings(makeSettings({ tierProfile: "standard", plan: "go-plus" }));
+  await harness.scheduler.onSettingsChanged();
+  await flush();
+  const refreshed = profileNotes(harness.daemon.profiles, "opencode-go-heavy");
+  assert.match(refreshed, /On the Go Plus plan/);
+  assert.match(refreshed, /\$60\.00 per month/);
+  assert.match(requireLastRun(harness.scheduler).message, /notes refreshed/);
   await harness.scheduler.dispose();
 });
 
@@ -469,18 +579,22 @@ async function syncStaleHeavy(
   return { heavy, run, harness };
 }
 
-test("model change resets a thinking level the new model does not offer", async () => {
+test("model change replaces an unsupported thinking level with the highest the new model offers", async () => {
   const { heavy, run, harness } = await syncStaleHeavy("max", async () =>
     thinkingModels({ [HEAVY_MODEL]: ["default", "low", "high"] }),
   );
   assert.equal(harness.daemon.listModelsCalls, 1);
   assert.equal(heavy.model, HEAVY_MODEL);
-  assert.equal("thinkingOptionId" in heavy, false);
+  assert.equal(heavy.thinkingOptionId, "high");
+  assert.equal("modeId" in heavy, false);
   assert.deepEqual(heavy.options, { auto_accept: true });
   assert.equal(heavy.name, "My Heavy");
   const change = run.changes.find((entry) => entry.id === "opencode-go-heavy");
   assert.equal(change?.droppedThinkingOptionId, "max");
+  assert.equal(change?.seededThinkingOptionId, "high");
+  assert.equal(change?.seededAutoAccept, undefined);
   assert.match(run.message, /thinking level max unsupported/);
+  assert.match(run.message, /thinking level high seeded/);
 });
 
 test("model change keeps a thinking level the new model offers", async () => {
@@ -517,11 +631,50 @@ test("a failed model lookup keeps the thinking level and still syncs the model",
   }
 });
 
-test("the model catalog is not read when no profile with a thinking level changes model", async () => {
-  const harness = makeHarness();
+test("the model catalog is not read when every profile already sets a thinking level", async () => {
+  const payloadTiers = fixtureTiers(FIXTURE, "go", "general");
+  const initial: AgentProfileLike[] = MANAGED_PROFILES.map((definition) => ({
+    id: definition.id,
+    name: definition.name,
+    provider: OPENCODE_PROVIDER,
+    model: payloadTiers[definition.tier],
+    modeId: "plan",
+    thinkingOptionId: "default",
+    options: { auto_accept: false },
+    notes: definition.notes,
+  }));
+  const harness = makeHarness({ initialProfiles: initial });
   harness.scheduler.attach(harness.daemon);
   await flush();
   await harness.scheduler.runNow();
   assert.equal(harness.daemon.listModelsCalls, 0);
+  // Set values are never clobbered by seeding.
+  for (const profile of harness.daemon.profiles) {
+    assert.equal(profile.modeId, "plan");
+    assert.equal(profile.thinkingOptionId, "default");
+    assert.deepEqual(profile.options, { auto_accept: false });
+  }
+  await harness.scheduler.dispose();
+});
+
+test("created profiles are seeded with the highest thinking level each model offers", async () => {
+  const payloadTiers = fixtureTiers(FIXTURE, "go", "general");
+  const harness = makeHarness();
+  harness.daemon.models = async () =>
+    thinkingModels({
+      [payloadTiers.heavy]: ["default", "low", "max"],
+      [payloadTiers.balanced]: ["default", "high"],
+      [payloadTiers.free]: null,
+    });
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+  assert.equal(profileModel(harness.daemon.profiles, "opencode-go-heavy"), payloadTiers.heavy);
+  const byId = new Map(harness.daemon.profiles.map((profile) => [profile.id, profile]));
+  assert.equal(byId.get("opencode-go-heavy")?.thinkingOptionId, "max");
+  assert.deepEqual(byId.get("opencode-go-heavy")?.options, { auto_accept: true });
+  assert.equal(byId.get("opencode-go-balanced")?.thinkingOptionId, "high");
+  assert.equal(byId.get("opencode-go-light")?.thinkingOptionId, "high");
+  assert.equal("thinkingOptionId" in (byId.get("opencode-go-free") ?? {}), false);
+  assert.deepEqual(byId.get("opencode-go-free")?.options, { auto_accept: true });
   await harness.scheduler.dispose();
 });

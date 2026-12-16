@@ -49,6 +49,46 @@ for (const plan of PLANS) {
   }
 }
 
+test("selectTiers returns per-tier stats from explanations", () => {
+  const selection = selectTiers(FIXTURE, "go", "general");
+  assert.deepEqual(selection.stats.heavy, {
+    monthlyAllowance: 15,
+    turnCostUsd: 0.003797,
+    quotaBurnPct: 25.32,
+    requestsPer5h: 790,
+    requestsPerMonth: 3950,
+  });
+  assert.deepEqual(selection.stats.free, {
+    monthlyAllowance: null,
+    turnCostUsd: 0,
+    quotaBurnPct: 0,
+    requestsPer5h: "unlimited",
+    requestsPerMonth: "unlimited",
+  });
+});
+
+test("selectTiers yields null stats when explanations are absent", () => {
+  const clone = cloneUnknown(FIXTURE);
+  delete workloadEntry(clone, "go", "general").explanations;
+  const selection = selectTiers(clone, "go", "general");
+  assert.deepEqual(selection.stats, {
+    heavy: null,
+    balanced: null,
+    light: null,
+    free: null,
+  });
+  assert.equal(selection.tiers.heavy, fixtureTiers(FIXTURE, "go", "general").heavy);
+});
+
+test("selectTiers drops only the malformed tier's stats", () => {
+  const clone = cloneUnknown(FIXTURE);
+  const explanations = asRecord(workloadEntry(clone, "go", "general").explanations, "explanations");
+  asRecord(explanations.heavy, "explanations.heavy").monthly_allowance = "lots";
+  const selection = selectTiers(clone, "go", "general");
+  assert.equal(selection.stats.heavy, null);
+  assert.equal(selection.stats.balanced?.turnCostUsd, 0);
+});
+
 test("selectTiers falls back to plan tiers for general when profiles is absent", () => {
   const clone = cloneUnknown(FIXTURE);
   const plan = planEntry(clone, "go-plus");

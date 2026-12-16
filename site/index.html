@@ -19,7 +19,8 @@
 <ul>
   <li>Manages the profiles <code>opencode-go-heavy</code>, <code>opencode-go-balanced</code>, <code>opencode-go-light</code> and <code>opencode-go-free</code>.</li>
   <li>Reads the published picks at <a href="/ogmo/select.json"><code>ogmo.dev/ogmo/select.json</code></a> for the Go, Go Plus or Go Teams plan and the General, Engineering or Fast workload.</li>
-  <li>Syncs every 4 hours by default, when its settings change, and on demand. It changes only the provider and model of the managed profiles.</li>
+  <li>Syncs every 4 hours by default, when its settings change, and on demand. It changes only the provider, model, and notes of the managed profiles, seeding an unset auto-accept toggle and thinking level without overwriting values you set; the notes always carry your plan, the model's dollar allocations, request rates, and burn rates.</li>
+  <li>Maps tiers through an opinionated profile: Standard (default) carries each tier's own model, Budget carries one tier down, Free carries the free model everywhere, with per-tier overrides on top.</li>
   <li>Sends one HTTPS GET per sync, with no credentials and no telemetry.</li>
 </ul>
 <h2>Install</h2>
