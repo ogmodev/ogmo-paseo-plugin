@@ -4,6 +4,6 @@
   "description": "Keeps four Paseo agent profiles on the OpenCode Go models the optimizer selects for your plan and workload.",
   "media": [],
   "requirements": {
-    "paseo": ">=0.20.1"
+    "paseo": ">=0.22.0"
   }
 }

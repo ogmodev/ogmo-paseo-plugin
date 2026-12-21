@@ -12,7 +12,7 @@ Failures appear in the settings Status section. Failures also send a Paseo notif
 
 ## Setup
 
-Requires Paseo 0.20.1 or later. The manifest declares no operating system limit. The plugin runs on the Paseo daemon host.
+Requires Paseo 0.22.0 or later. The manifest declares no operating system limit. The plugin runs on the Paseo daemon host.
 
 Profiles need the OpenCode provider with OpenCode Go access to be usable. The plugin needs no account, token, or credentials of its own and sends none.
 
@@ -36,7 +36,7 @@ The plugin reads the payload URL and reads and writes `daemon.agentProfiles` thr
 
 ## Limits
 
-Paseo gives plugin server code its daemon client only inside RPC and hook handlers. The schedule arms when any Paseo app loads the plugin and pings the status RPC, or when an agent is created. Nothing runs before the schedule arms.
+Paseo gives plugin server code its daemon client only inside RPC and hook handlers. The schedule arms when any Paseo app loads the plugin and pings the status RPC, or when an agent is created. On a headless host with no client that would never happen, so the package includes a headless sync CLI (`npm run sync`, or `npm run sync -- --check` for a read-only connectivity check). It resolves the daemon from `ownerEndpoint` in `paseo.pid`, then from a valid `worker-owner-endpoint.json`, then from the TCP `listen` target; it connects with no password and never touches `local-credential`. A configured password with no owner endpoint, an unarmed scheduler, a failed run, or a missing tier all exit non-zero. An external scheduler can call it to keep profiles current on headless hosts.
 
 The plugin reads schema version 1 payloads only. Payload URLs must use HTTPS. Requests time out after 20 seconds and stop at 5 MB. Redirects are followed only to HTTPS locations, at most 3 times. Each model id must match `opencode-go/<slug>`. Invalid payloads fail the run and change nothing.
 
