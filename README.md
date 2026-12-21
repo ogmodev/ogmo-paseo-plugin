@@ -10,9 +10,16 @@ It runs on a schedule (default every 4 hours, configurable from 1 hour to 1 week
 
 Data flow stays narrow. Each run sends one HTTPS GET to the payload URL (HTTPS only, 5 MB cap, 20 second timeout, HTTPS-only redirects, model ids validated against `opencode-go/<slug>`). The plugin sends no credentials and collects no telemetry. It writes only `daemon.agentProfiles` via the Paseo SDK config API.
 
-One limit shapes scheduling. Paseo gives plugin server code its daemon client only inside RPC and hook handlers, so the schedule arms when any Paseo app loads the plugin (it pings a status RPC) or an agent is created. Until then nothing runs.
+One limit shapes scheduling. Paseo gives plugin server code its daemon client only inside RPC and hook handlers, so the schedule arms when any Paseo app loads the plugin (it pings a status RPC) or an agent is created. On a headless host where no app or agent ever connects, nothing would arm on its own. This package therefore ships a small CLI that dials the local daemon itself and invokes the same `profiles.sync-now` RPC an app would call:
 
-Requires Paseo 0.20.1 or later. Profiles need the OpenCode provider with OpenCode Go access to be usable.
+```bash
+npm run sync -- --check   # connect and read daemon config only; no plugin RPC, no writes
+npm run sync              # invoke profiles.sync-now, verify armed + lastRun outcome/tiers
+```
+
+The CLI resolves the local daemon in this order: `ownerEndpoint` from `$PASEO_HOME/paseo.pid`; otherwise a still-valid `ownerEndpoint` from `$PASEO_HOME/worker-owner-endpoint.json` (same supervisor pid and server id, written this boot, worker pid still live); otherwise the TCP `listen` target, with wildcard binds normalized to loopback. It connects with no password and never reads or writes the retired `local-credential` file. If a password is configured but no owner endpoint was published, it fails loudly instead of guessing credentials. Every failure, including an unarmed scheduler, a failed run outcome, or a missing tier, exits non-zero. Output contains no secrets. An external scheduler (cron, systemd timer, or the deployment tooling) can call `npm run sync` on a headless host to replace the schedule that only arms after a client connects.
+
+Requires Paseo 0.22.0 or later (the headless CLI uses the 0.22.x owner-endpoint lookup). Profiles need the OpenCode provider with OpenCode Go access to be usable.
 
 ## Development
 
@@ -20,6 +27,7 @@ Requires Paseo 0.20.1 or later. Profiles need the OpenCode provider with OpenCod
 npm install
 npm run typecheck
 npm test
+npm run sync -- --check
 paseo plugin install /absolute/path/to/ogmo-paseo-plugin
 paseo plugin reload ogmo-paseo-plugin
 paseo plugin logs ogmo-paseo-plugin

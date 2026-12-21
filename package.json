@@ -10,6 +10,7 @@
     "LICENSE",
     "index.client.tsx",
     "index.server.ts",
+    "bin/",
     "client/",
     "server/",
     "shared/"
@@ -23,10 +24,19 @@
   "bugs": "https://github.com/ogmodev/ogmo-paseo-plugin/issues",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "test": "node --import tsx --test tests/*.test.ts",
+    "sync": "node --import tsx bin/ogmo-paseo-sync.ts",
+    "sync:check": "node --import tsx bin/ogmo-paseo-sync.ts --check"
+  },
+  "bin": {
+    "ogmo-paseo-sync": "bin/ogmo-paseo-sync.ts"
+  },
+  "dependencies": {
+    "@getpaseo/client": "0.22.2",
+    "@getpaseo/protocol": "0.22.2"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.20.1",
+    "@getpaseo/plugin": "0.22.2",
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^22.20.8",
     "@types/react": "~19.2.0",
@@ -34,6 +44,6 @@
     "react-native": "0.81.5",
     "tsx": "^4.23.16",
     "typescript": "^5.9.3",
-    "zod": "^4.4.3"
+    "zod": "4.6.7"
   }
 }
