@@ -12,14 +12,21 @@ export const OPENCODE_PROVIDER = "opencode";
 /** Maps a managed profile's tier to the OGMO tier whose model that profile carries. */
 export type TierMap = Record<Tier, Tier>;
 
+/** A named tier-mapping preset; `custom` is the remaining tier profile. */
+export type NamedTierProfile = Exclude<TierProfile, "custom">;
+
+export const NAMED_TIER_PROFILES: readonly NamedTierProfile[] = ["standard", "budget", "free"];
+
 /**
  * Named tier-mapping profiles, mirroring the OpenCode plugin's opinionated
  * presets. `standard` is the identity mapping and the published default:
  * each profile carries its own tier's model. `budget` ratchets every profile
  * one tier down (clamped at `free`, so no profile can go below it). `free`
- * puts every profile on the free tier. Per-tier overrides overlay a profile.
+ * puts every profile on the free tier. `custom` carries no preset of its
+ * own: per-tier overrides are materialized against the identity mapping, so
+ * the stored overrides alone describe the effective map.
  */
-export const TIER_PROFILE_MAPS: Record<TierProfile, TierMap> = {
+export const TIER_PROFILE_MAPS: Record<NamedTierProfile, TierMap> = {
   standard: { heavy: "heavy", balanced: "balanced", light: "light", free: "free" },
   budget: { heavy: "balanced", balanced: "light", light: "free", free: "free" },
   free: { heavy: "free", balanced: "free", light: "free", free: "free" },
@@ -27,7 +34,9 @@ export const TIER_PROFILE_MAPS: Record<TierProfile, TierMap> = {
 
 /** The effective tier map for a profile plus optional per-tier overrides. Overrides win. */
 export function resolveTierMap(profile: TierProfile, overrides: TierOverrides = {}): TierMap {
-  const result: TierMap = { ...TIER_PROFILE_MAPS[profile] };
+  const result: TierMap = {
+    ...(profile === "custom" ? TIER_PROFILE_MAPS.standard : TIER_PROFILE_MAPS[profile]),
+  };
   for (const tier of TIERS) {
     const override = overrides[tier];
     if (override !== undefined) {
@@ -35,6 +44,76 @@ export function resolveTierMap(profile: TierProfile, overrides: TierOverrides = 
     }
   }
   return result;
+}
+
+export interface TierMappingSelection {
+  tierProfile: TierProfile;
+  tierOverrides: TierOverrides;
+}
+
+function tierMapsEqual(a: TierMap, b: TierMap): boolean {
+  return TIERS.every((tier) => a[tier] === b[tier]);
+}
+
+/** The named preset whose map equals `map`, or null when no preset matches. */
+export function namedTierProfileForMap(map: TierMap): NamedTierProfile | null {
+  for (const profile of NAMED_TIER_PROFILES) {
+    if (tierMapsEqual(map, TIER_PROFILE_MAPS[profile])) {
+      return profile;
+    }
+  }
+  return null;
+}
+
+/** Overrides against the identity map that reproduce `map` exactly. */
+function overridesForMap(map: TierMap): TierOverrides {
+  const overrides: TierOverrides = {};
+  for (const tier of TIERS) {
+    if (map[tier] !== TIER_PROFILE_MAPS.standard[tier]) {
+      overrides[tier] = map[tier];
+    }
+  }
+  return overrides;
+}
+
+/**
+ * Applies a mapping-profile choice. A named preset fully replaces the
+ * per-tier picks below it, so stale overrides cannot silently defeat the
+ * preset just chosen. `custom` preserves the current effective map by
+ * materializing it as overrides.
+ */
+export function selectTierProfile(
+  currentProfile: TierProfile,
+  currentOverrides: TierOverrides,
+  nextProfile: TierProfile,
+): TierMappingSelection {
+  if (nextProfile === "custom") {
+    return {
+      tierProfile: "custom",
+      tierOverrides: overridesForMap(resolveTierMap(currentProfile, currentOverrides)),
+    };
+  }
+  return { tierProfile: nextProfile, tierOverrides: {} };
+}
+
+/**
+ * Applies one per-tier pick. A pick that differs from what the current
+ * profile defines activates `custom`, preserving every other tier's current
+ * carried model. A pick that brings the map back onto a named preset
+ * re-selects that preset and drops the overrides.
+ */
+export function selectTierOverride(
+  currentProfile: TierProfile,
+  currentOverrides: TierOverrides,
+  tier: Tier,
+  value: Tier,
+): TierMappingSelection {
+  const effective: TierMap = { ...resolveTierMap(currentProfile, currentOverrides), [tier]: value };
+  const named = namedTierProfileForMap(effective);
+  if (named !== null) {
+    return { tierProfile: named, tierOverrides: {} };
+  }
+  return { tierProfile: "custom", tierOverrides: overridesForMap(effective) };
 }
 
 /** Re-keys payload tier models through a tier map: each profile tier gets its mapped tier's model. */

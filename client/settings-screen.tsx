@@ -28,7 +28,7 @@ import {
   type TierProfile,
   type Workload,
 } from "../shared/contract";
-import { TIER_PROFILE_MAPS, resolveTierMap } from "../shared/profiles";
+import { resolveTierMap, selectTierOverride, selectTierProfile } from "../shared/profiles";
 
 const PLAN_LABELS: Record<Plan, string> = {
   go: "Go",
@@ -67,9 +67,10 @@ const TIER_OPTIONS: readonly { label: string; value: Tier }[] = TIERS.map((tier)
 }));
 
 const TIER_PROFILE_LABELS: Record<TierProfile, string> = {
-  standard: "Standard (default)",
-  budget: "Budget — one tier down",
-  free: "Free — every profile",
+  standard: "Standard",
+  budget: "Budget",
+  free: "Free",
+  custom: "Custom",
 };
 
 const TIER_PROFILE_OPTIONS: readonly { label: string; value: TierProfile }[] = TIER_PROFILES.map(
@@ -194,22 +195,24 @@ export function SyncSettingsScreen(props: PluginSurfaceProps) {
         : "Not scheduled";
   const syncNowErrorMessage = syncNow.error ? toErrorMessage(syncNow.error) : null;
 
-  const presetTierMap = TIER_PROFILE_MAPS[settings.values.tierProfile];
   const effectiveTierMap = resolveTierMap(
     settings.values.tierProfile,
     settings.values.tierOverrides,
   );
 
   const handleTierOverride = (tier: Tier, value: Tier) => {
-    const tierOverrides: TierOverrides = { ...settings.values.tierOverrides };
-    // Picking the preset's own tier clears the override, so switching presets
-    // later starts cleanly from the new preset mapping.
-    if (value === presetTierMap[tier]) {
-      delete tierOverrides[tier];
-    } else {
-      tierOverrides[tier] = value;
-    }
-    void settings.save({ ...settings.values, tierOverrides }, settings.revision);
+    void settings.save(
+      {
+        ...settings.values,
+        ...selectTierOverride(
+          settings.values.tierProfile,
+          settings.values.tierOverrides,
+          tier,
+          value,
+        ),
+      },
+      settings.revision,
+    );
   };
 
   const handleSavePayloadUrl = () => {
@@ -255,11 +258,21 @@ export function SyncSettingsScreen(props: PluginSurfaceProps) {
         <SettingsCard>
           <SettingsSelect
             label="Mapping profile"
-            hint="Which tier's model each profile carries. Standard is identity: the Heavy profile carries the heavy model, Balanced carries balanced, and so on. Budget carries one tier down; Free puts every profile on the free model. The per-tier picks below override the profile."
+            hint="Which tier's model each profile carries. Standard is identity: the Heavy profile carries the heavy model, Balanced carries balanced, and so on. Budget carries one tier down; Free puts every profile on the free model. Choosing a mapping replaces the per-tier picks below. Changing a per-tier pick away from the mapping switches this to Custom."
             value={settings.values.tierProfile}
             options={TIER_PROFILE_OPTIONS}
             onValueChange={(tierProfile) => {
-              void settings.save({ ...settings.values, tierProfile }, settings.revision);
+              void settings.save(
+                {
+                  ...settings.values,
+                  ...selectTierProfile(
+                    settings.values.tierProfile,
+                    settings.values.tierOverrides,
+                    tierProfile,
+                  ),
+                },
+                settings.revision,
+              );
             }}
           />
           {TIERS.map((tier) => (
