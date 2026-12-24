@@ -4,7 +4,7 @@ import { z } from "zod";
 export const PLANS = ["go", "go-plus", "go-teams"] as const;
 export const WORKLOADS = ["general", "engineering", "fast"] as const;
 export const TIERS = ["heavy", "balanced", "light", "free"] as const;
-export const TIER_PROFILES = ["standard", "budget", "free"] as const;
+export const TIER_PROFILES = ["standard", "budget", "free", "custom"] as const;
 
 export type Plan = (typeof PLANS)[number];
 export type Workload = (typeof WORKLOADS)[number];
