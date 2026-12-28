@@ -504,6 +504,26 @@ test("dispose during an in-flight run skips the patch and resolves after the run
   assert.equal(harness.timers.activeCount, 0);
 });
 
+test("attach with no client logs and stays unarmed", async () => {
+  const harness = makeHarness();
+  harness.scheduler.attach(undefined as unknown as DaemonConfigClient);
+  assert.equal(harness.scheduler.status().armed, false);
+  assert.match(harness.logs.join("\n"), /stays unarmed/);
+  await flush();
+  assert.deepEqual(harness.fetchUrls, []);
+  await harness.scheduler.dispose();
+});
+
+test("dispose before the startup read settles skips the startup run", async () => {
+  const harness = makeHarness();
+  harness.scheduler.attach(harness.daemon);
+  await harness.scheduler.dispose();
+  await flush();
+  assert.deepEqual(harness.fetchUrls, []);
+  assert.equal(harness.daemon.patchCalls, 0);
+  assert.deepEqual(harness.failures, []);
+});
+
 test("attach survives readSettings rejecting: armed, one failed run, no fetch", async () => {
   const harness = makeHarness({
     readSettingsOverride: async () => {

@@ -155,6 +155,26 @@ test("0.23 hello rejections that need credentials count as auth failures", () =>
   );
 });
 
+test("auth classification falls back to reason/message without the client class", () => {
+  // A plain error carrying only a rejection reason (e.g. another realm's copy
+  // of the client): auth reasons count, a non-auth reason must not fall
+  // through to message matching.
+  const byReason = (reason: string, message: string) =>
+    Object.assign(new Error(message), { reason });
+  assert.equal(isDaemonAuthFailure(byReason("credential_revoked", "whatever")), true);
+  assert.equal(isDaemonAuthFailure(byReason("auth_required", "whatever")), true);
+  assert.equal(
+    isDaemonAuthFailure(byReason("incompatible_protocol", "Password required")),
+    false,
+  );
+  // Message-only fallback, including credential_revoked's upstream wording.
+  assert.equal(isDaemonAuthFailure(new Error("Device access revoked")), true);
+  assert.equal(isDaemonAuthFailure(new Error("Credential revoked")), true);
+  assert.equal(isDaemonAuthFailure(new Error("Invite expired")), true);
+  assert.equal(isDaemonAuthFailure(new Error("Authentication required")), true);
+  assert.equal(isDaemonAuthFailure(new Error("the daemon was invited to restart")), false);
+});
+
 test("validateSyncStatus accepts a valid status", () => {
   const result = validateSyncStatus(validStatus());
   assert.equal(result.outcome, "unchanged");

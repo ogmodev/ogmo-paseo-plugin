@@ -43,12 +43,20 @@ const AUTH_REJECTION_REASONS = new Set([
 export function isDaemonAuthFailure(error: unknown): boolean {
   const rejection = getDaemonHelloRejection(error);
   if (rejection) return AUTH_REJECTION_REASONS.has(rejection.reason);
+  // `getDaemonHelloRejection` is an `instanceof` check, so an error from a
+  // different realm or a duplicate copy of the client package misses it. Fall
+  // back to the rejection `reason` on the error shape, then to its message.
+  // A known non-auth reason (e.g. `incompatible_protocol`) must not fall
+  // through to message matching.
+  if (typeof error === "object" && error !== null && "reason" in error) {
+    const reason = (error as { reason?: unknown }).reason;
+    if (typeof reason === "string") return AUTH_REJECTION_REASONS.has(reason);
+  }
   const name = (error as { name?: string })?.name ?? "";
   const message = error instanceof Error ? error.message : String(error);
   return (
     name.includes("Authentication") ||
-    name.includes("HelloRejected") ||
-    /password|unauthori[sz]ed|forbidden|not admitted|auth(?:entication)? (?:failed|required)|device credential|invite|account revoked/i.test(
+    /password|unauthori[sz]ed|forbidden|not admitted|auth(?:entication)? (?:failed|required)|device (?:credential|access revoked)|credential revoked|(?:invalid|expired|used) invite|invite (?:expired|already used)|account revoked/i.test(
       message,
     )
   );

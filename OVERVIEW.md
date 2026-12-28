@@ -12,7 +12,7 @@ Failures appear in the settings Status section. Failures also send a Paseo notif
 
 ## Setup
 
-Requires Paseo 0.23.0 or later. The manifest declares no operating system limit. The plugin runs on the Paseo daemon host. Viewing status needs the `daemon.read` permission; Sync now needs `daemon.manage`.
+Requires Paseo 0.23.0 or later. The manifest declares no operating system limit. The plugin runs on the Paseo daemon host. Plugin settings are Owner-only (`daemon.manage`); the status RPC itself needs only `daemon.read`, and Sync now needs `daemon.manage`.
 
 Profiles need the OpenCode provider with OpenCode Go access to be usable. The plugin needs no account, token, or credentials of its own and sends none.
 
@@ -36,7 +36,7 @@ The plugin reads the payload URL and reads and writes `daemon.agentProfiles` thr
 
 ## Limits
 
-Since Paseo 0.23 the plugin server code has its own long-lived service-account daemon client, so the schedule arms at plugin startup on every host, including headless ones. The package also includes a headless sync CLI (`npm run sync`, or `npm run sync -- --check` for a read-only connectivity check) for on-demand runs and external schedulers. It resolves the daemon from `ownerEndpoint` in `paseo.pid`, then from a valid `worker-owner-endpoint.json`, then from the TCP `listen` target; it connects with no password, device key, or invite and never touches `local-credential`. A configured password, or access control demanding a signed-in device or invite on the listen route, with no owner endpoint, an unarmed scheduler, a failed run, or a missing tier all exit non-zero.
+Since Paseo 0.23 the plugin server code has its own long-lived service-account daemon client, so the schedule arms at plugin startup on every host, including headless ones. The package also includes a headless sync CLI (`npm run sync`, or `npm run sync -- --check` for a read-only connectivity check) for on-demand runs and external schedulers. It resolves the daemon from `ownerEndpoint` in `paseo.pid`, then from a valid `worker-owner-endpoint.json`, then from the TCP `listen` target; it connects with no password, device key, or invite and never touches `local-credential`. If a configured password — or access control demanding a signed-in device or invite on the listen route — applies but no owner endpoint was published, or the scheduler is unarmed, a run fails, or a tier is missing, the CLI exits non-zero.
 
 The plugin reads schema version 1 payloads only. Payload URLs must use HTTPS. Requests time out after 20 seconds and stop at 5 MB. Redirects are followed only to HTTPS locations, at most 3 times. Each model id must match `opencode-go/<slug>`. Invalid payloads fail the run and change nothing.
 

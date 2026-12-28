@@ -112,6 +112,7 @@ export class ProfileSyncScheduler {
   private lastRun: RunResult | null = null;
   private disposed = false;
   private ready: Promise<void> = Promise.resolve();
+  private settingsReadSeq = 0;
 
   constructor(private readonly deps: SchedulerDeps) {}
 
@@ -138,6 +139,12 @@ export class ProfileSyncScheduler {
   }
 
   attach(paseo: DaemonConfigClient): void {
+    if (!paseo) {
+      // A host that ignores the 0.23 minimum passes no long-lived client; log
+      // it instead of silently staying unarmed forever.
+      this.deps.log("No daemon client passed to attach(); scheduler stays unarmed");
+      return;
+    }
     if (this.paseo || this.disposed) return;
     this.paseo = paseo;
     this.deps.log("Daemon client attached; scheduler armed");
@@ -186,11 +193,19 @@ export class ProfileSyncScheduler {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.clearTimer();
+    // Await the startup read too: its `.then` starts the startup run, which
+    // then observes `disposed` and settles as skipped instead of patching
+    // after cleanup. That run's promise is `inFlight`, awaited next.
+    await this.ready;
     await this.inFlight;
   }
 
   private async refreshSettings(): Promise<void> {
+    // Overlapping reads (startup attach vs a settings-change callback) must
+    // not let a slow older read overwrite a newer snapshot.
+    const seq = ++this.settingsReadSeq;
     const read = await this.deps.readSettings();
+    if (seq !== this.settingsReadSeq) return;
     if (read.status === "ready") {
       this.settings = read.values;
       return;
