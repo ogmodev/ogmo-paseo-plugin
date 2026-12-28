@@ -148,8 +148,13 @@ export class ProfileSyncScheduler {
     if (this.paseo || this.disposed) return;
     this.paseo = paseo;
     this.deps.log("Daemon client attached; scheduler armed");
+    // `refreshSettings` bumps the sequence synchronously before its first
+    // await, so this is the startup read's sequence. If a settings-change
+    // read superseded it and already succeeded, its late rejection must not
+    // wipe the newer snapshot.
+    const startupSeq = this.settingsReadSeq + 1;
     this.ready = this.refreshSettings().catch((error: unknown) => {
-      this.settings = null;
+      if (this.settingsReadSeq === startupSeq) this.settings = null;
       this.deps.log(`Could not read settings: ${String(error)}`);
     });
     this.ready

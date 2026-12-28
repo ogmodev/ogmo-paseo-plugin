@@ -543,6 +543,37 @@ test("attach survives readSettings rejecting: armed, one failed run, no fetch", 
   await harness.scheduler.dispose();
 });
 
+test("a late startup read rejection does not wipe a newer settings snapshot", async () => {
+  let rejectStartup!: (error: Error) => void;
+  let reads = 0;
+  const harness = makeHarness({
+    readSettingsOverride: () => {
+      reads += 1;
+      if (reads === 1) {
+        return new Promise<SettingsRead>((_resolve, reject) => {
+          rejectStartup = reject;
+        });
+      }
+      return Promise.resolve({ status: "ready" as const, values: makeSettings() });
+    },
+  });
+  harness.scheduler.attach(harness.daemon);
+  // A settings-change read supersedes the pending startup read and applies.
+  await harness.scheduler.onSettingsChanged();
+  await flush();
+  assert.equal(requireLastRun(harness.scheduler).trigger, "settings");
+  assert.equal(requireLastRun(harness.scheduler).outcome, "updated");
+
+  rejectStartup(new Error("slow startup read failed"));
+  await flush();
+  // The newer snapshot survives: a manual run still syncs instead of failing
+  // on invalid settings.
+  const manual = await harness.scheduler.runNow();
+  assert.equal(manual.outcome, "unchanged");
+  assert.equal(manual.trigger, "manual");
+  await harness.scheduler.dispose();
+});
+
 test("onSettingsChanged with invalid settings clears the armed timer", async () => {
   const harness = makeHarness();
   harness.scheduler.attach(harness.daemon);
