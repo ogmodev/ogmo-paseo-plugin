@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { DaemonConnection } from "../bin/client";
+import { DaemonHelloRejectedError } from "@getpaseo/client/internal/daemon-client";
+import { isDaemonAuthFailure, type DaemonConnection } from "../bin/client";
 import { run, validateSyncStatus } from "../bin/run";
 import type { DaemonTarget } from "../bin/target";
 
@@ -128,6 +129,50 @@ test("a missing tier exits non-zero", async () => {
   const h = harness({ invokeResult: status });
   assert.equal(await run([], "/paseo-home", h.deps), 1);
   assert.match(h.errors[0], /no model for tier free/);
+});
+
+test("0.23 hello rejections that need credentials count as auth failures", () => {
+  for (const reason of [
+    "password_required",
+    "incorrect_password",
+    "auth_required",
+    "invalid_credential",
+    "credential_revoked",
+    "invalid_invite",
+    "invite_expired",
+    "invite_used",
+    "account_revoked",
+  ]) {
+    const error = new DaemonHelloRejectedError({ reason, accepts: [] });
+    assert.equal(isDaemonAuthFailure(error), true, reason);
+  }
+  assert.equal(isDaemonAuthFailure(new Error("connect ECONNREFUSED")), false);
+  assert.equal(
+    isDaemonAuthFailure(
+      new DaemonHelloRejectedError({ reason: "incompatible_protocol", accepts: [] }),
+    ),
+    false,
+  );
+});
+
+test("auth classification falls back to reason/message without the client class", () => {
+  // A plain error carrying only a rejection reason (e.g. another realm's copy
+  // of the client): auth reasons count, a non-auth reason must not fall
+  // through to message matching.
+  const byReason = (reason: string, message: string) =>
+    Object.assign(new Error(message), { reason });
+  assert.equal(isDaemonAuthFailure(byReason("credential_revoked", "whatever")), true);
+  assert.equal(isDaemonAuthFailure(byReason("auth_required", "whatever")), true);
+  assert.equal(
+    isDaemonAuthFailure(byReason("incompatible_protocol", "Password required")),
+    false,
+  );
+  // Message-only fallback, including credential_revoked's upstream wording.
+  assert.equal(isDaemonAuthFailure(new Error("Device access revoked")), true);
+  assert.equal(isDaemonAuthFailure(new Error("Credential revoked")), true);
+  assert.equal(isDaemonAuthFailure(new Error("Invite expired")), true);
+  assert.equal(isDaemonAuthFailure(new Error("Authentication required")), true);
+  assert.equal(isDaemonAuthFailure(new Error("the daemon was invited to restart")), false);
 });
 
 test("validateSyncStatus accepts a valid status", () => {

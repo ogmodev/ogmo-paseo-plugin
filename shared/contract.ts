@@ -93,14 +93,19 @@ export const syncStatusSchema = z.object({
 
 export type SyncStatus = z.infer<typeof syncStatusSchema>;
 
+// Paseo 0.23 gates plugin RPCs by daemon permission, defaulting to
+// `daemon.manage`. Status is read-only, so any account that can read the
+// daemon may view it; sync-now rewrites daemon config, so it stays owner-only.
 export const statusRpc = defineRpc({
   name: "profiles.status",
+  permissions: ["daemon.read"],
   input: z.object({}),
   output: syncStatusSchema,
 });
 
 export const syncNowRpc = defineRpc({
   name: "profiles.sync-now",
+  permissions: ["daemon.manage"],
   input: z.object({}),
   output: syncStatusSchema,
 });

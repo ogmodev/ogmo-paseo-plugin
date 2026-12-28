@@ -6,9 +6,9 @@ import path from "node:path";
 /**
  * Resolves the address of the local Paseo daemon for a headless client.
  *
- * This is the load-time path the plugin server cannot take on its own: Paseo only hands plugin
- * code its daemon client inside RPC and hook handlers, so an external client has to dial the
- * daemon itself. The rules mirror Paseo's own owner-endpoint lookup (v0.22.x):
+ * This is the load-time path for an external client that has no plugin server context of its
+ * own, so it dials the daemon itself. The rules mirror Paseo's own owner-endpoint lookup
+ * (verified unchanged in v0.23.0):
  *
  *   1. `ownerEndpoint` in `paseo.pid` — the daemon's private owner socket. Connecting to it as
  *      the daemon's own user needs no credential.

@@ -504,6 +504,26 @@ test("dispose during an in-flight run skips the patch and resolves after the run
   assert.equal(harness.timers.activeCount, 0);
 });
 
+test("attach with no client logs and stays unarmed", async () => {
+  const harness = makeHarness();
+  harness.scheduler.attach(undefined as unknown as DaemonConfigClient);
+  assert.equal(harness.scheduler.status().armed, false);
+  assert.match(harness.logs.join("\n"), /stays unarmed/);
+  await flush();
+  assert.deepEqual(harness.fetchUrls, []);
+  await harness.scheduler.dispose();
+});
+
+test("dispose before the startup read settles skips the startup run", async () => {
+  const harness = makeHarness();
+  harness.scheduler.attach(harness.daemon);
+  await harness.scheduler.dispose();
+  await flush();
+  assert.deepEqual(harness.fetchUrls, []);
+  assert.equal(harness.daemon.patchCalls, 0);
+  assert.deepEqual(harness.failures, []);
+});
+
 test("attach survives readSettings rejecting: armed, one failed run, no fetch", async () => {
   const harness = makeHarness({
     readSettingsOverride: async () => {
@@ -520,6 +540,37 @@ test("attach survives readSettings rejecting: armed, one failed run, no fetch", 
   assert.equal(last.outcome, "failed");
   assert.match(last.message, /settings are invalid/i);
   assert.equal(harness.failures.length, 1);
+  await harness.scheduler.dispose();
+});
+
+test("a late startup read rejection does not wipe a newer settings snapshot", async () => {
+  let rejectStartup!: (error: Error) => void;
+  let reads = 0;
+  const harness = makeHarness({
+    readSettingsOverride: () => {
+      reads += 1;
+      if (reads === 1) {
+        return new Promise<SettingsRead>((_resolve, reject) => {
+          rejectStartup = reject;
+        });
+      }
+      return Promise.resolve({ status: "ready" as const, values: makeSettings() });
+    },
+  });
+  harness.scheduler.attach(harness.daemon);
+  // A settings-change read supersedes the pending startup read and applies.
+  await harness.scheduler.onSettingsChanged();
+  await flush();
+  assert.equal(requireLastRun(harness.scheduler).trigger, "settings");
+  assert.equal(requireLastRun(harness.scheduler).outcome, "updated");
+
+  rejectStartup(new Error("slow startup read failed"));
+  await flush();
+  // The newer snapshot survives: a manual run still syncs instead of failing
+  // on invalid settings.
+  const manual = await harness.scheduler.runNow();
+  assert.equal(manual.outcome, "unchanged");
+  assert.equal(manual.trigger, "manual");
   await harness.scheduler.dispose();
 });
 

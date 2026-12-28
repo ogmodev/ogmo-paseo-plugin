@@ -132,6 +132,9 @@ export function SyncSettingsScreen(props: PluginSurfaceProps) {
   const status = useQuery({
     queryKey: ["ogmo-paseo-plugin", "status"],
     queryFn: () => getStatus({}),
+    // The settings screen is Owner-only; don't poll status behind its error
+    // and loading cards.
+    enabled: settings.status === "ready",
     refetchInterval: 30_000,
   });
   const syncNow = useMutation({

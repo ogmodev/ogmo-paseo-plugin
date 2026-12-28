@@ -97,10 +97,11 @@ function describeChanges(changes: readonly ProfileChange[]): string {
 /**
  * Keeps the four managed agent profiles in line with the optimizer payload.
  *
- * Paseo hands the plugin its daemon client only inside RPC and hook handlers, so the
- * scheduler stays unarmed until the first handler call passes that client to `attach()`.
- * The client entry calls the status RPC on load, which arms the scheduler as soon as any
- * app connects to the host.
+ * The scheduler stays unarmed until the server entry passes it a daemon client via
+ * `attach()`. Since Paseo 0.23 that is `server.paseo`, the plugin's long-lived
+ * service-account client, attached at startup: handler-scoped clients are disposed
+ * when their handler returns and cannot drive scheduled runs. Attaching at startup
+ * arms the schedule on every host, including headless ones with no connected app.
  */
 export class ProfileSyncScheduler {
   private paseo: DaemonConfigClient | null = null;
@@ -111,6 +112,7 @@ export class ProfileSyncScheduler {
   private lastRun: RunResult | null = null;
   private disposed = false;
   private ready: Promise<void> = Promise.resolve();
+  private settingsReadSeq = 0;
 
   constructor(private readonly deps: SchedulerDeps) {}
 
@@ -137,11 +139,22 @@ export class ProfileSyncScheduler {
   }
 
   attach(paseo: DaemonConfigClient): void {
+    if (!paseo) {
+      // A host that ignores the 0.23 minimum passes no long-lived client; log
+      // it instead of silently staying unarmed forever.
+      this.deps.log("No daemon client passed to attach(); scheduler stays unarmed");
+      return;
+    }
     if (this.paseo || this.disposed) return;
     this.paseo = paseo;
     this.deps.log("Daemon client attached; scheduler armed");
+    // `refreshSettings` bumps the sequence synchronously before its first
+    // await, so this is the startup read's sequence. If a settings-change
+    // read superseded it and already succeeded, its late rejection must not
+    // wipe the newer snapshot.
+    const startupSeq = this.settingsReadSeq + 1;
     this.ready = this.refreshSettings().catch((error: unknown) => {
-      this.settings = null;
+      if (this.settingsReadSeq === startupSeq) this.settings = null;
       this.deps.log(`Could not read settings: ${String(error)}`);
     });
     this.ready
@@ -185,11 +198,19 @@ export class ProfileSyncScheduler {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.clearTimer();
+    // Await the startup read too: its `.then` starts the startup run, which
+    // then observes `disposed` and settles as skipped instead of patching
+    // after cleanup. That run's promise is `inFlight`, awaited next.
+    await this.ready;
     await this.inFlight;
   }
 
   private async refreshSettings(): Promise<void> {
+    // Overlapping reads (startup attach vs a settings-change callback) must
+    // not let a slow older read overwrite a newer snapshot.
+    const seq = ++this.settingsReadSeq;
     const read = await this.deps.readSettings();
+    if (seq !== this.settingsReadSeq) return;
     if (read.status === "ready") {
       this.settings = read.values;
       return;
