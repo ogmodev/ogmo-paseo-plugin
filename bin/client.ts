@@ -1,4 +1,7 @@
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import {
+  DaemonClient,
+  getDaemonHelloRejection,
+} from "@getpaseo/client/internal/daemon-client";
 import { createHostTransportFactory } from "@getpaseo/client/node";
 import type { DaemonTarget } from "./target";
 
@@ -22,21 +25,43 @@ export class HeadlessSyncError extends Error {
   override readonly name = "HeadlessSyncError";
 }
 
-function isPasswordFailure(error: unknown): boolean {
+// Hello rejections a credential-free client can only answer with a password, a
+// signed-in device, or an invite (Paseo 0.23 access control). Anything else is
+// a connectivity or protocol failure and keeps its original error.
+const AUTH_REJECTION_REASONS = new Set([
+  "password_required",
+  "incorrect_password",
+  "auth_required",
+  "invalid_credential",
+  "credential_revoked",
+  "invalid_invite",
+  "invite_expired",
+  "invite_used",
+  "account_revoked",
+]);
+
+export function isDaemonAuthFailure(error: unknown): boolean {
+  const rejection = getDaemonHelloRejection(error);
+  if (rejection) return AUTH_REJECTION_REASONS.has(rejection.reason);
   const name = (error as { name?: string })?.name ?? "";
   const message = error instanceof Error ? error.message : String(error);
   return (
     name.includes("Authentication") ||
-    /password|unauthori[sz]ed|forbidden|not admitted|auth(?:entication)? (?:failed|required)/i.test(
+    name.includes("HelloRejected") ||
+    /password|unauthori[sz]ed|forbidden|not admitted|auth(?:entication)? (?:failed|required)|device credential|invite|account revoked/i.test(
       message,
     )
   );
 }
 
+const AUTH_REQUIRED_MESSAGE =
+  "The daemon requires a password or a signed-in device/invite and published no owner endpoint; refusing to guess credentials";
+
 /**
- * Dials the local daemon with no password and no local-credential. A configured password on a
- * plain listen target is refused rather than guessed; the owner socket remains the supported
- * credential-free path for password-protected daemons.
+ * Dials the local daemon with no password, device key, or local-credential. Access control on
+ * a plain listen target (a daemon password, or 0.23 protected mode demanding a signed-in
+ * device or invite) is refused rather than guessed; the owner socket remains the supported
+ * credential-free path for protected daemons.
  */
 export async function connectDaemon(
   target: DaemonTarget,
@@ -63,18 +88,14 @@ export async function connectDaemon(
     if (target.source === "pid-listen") {
       const status = await client.getDaemonStatus();
       if (status.passwordConfigured) {
-        throw new HeadlessSyncError(
-          "The daemon requires a password and published no owner endpoint; refusing to guess credentials",
-        );
+        throw new HeadlessSyncError(AUTH_REQUIRED_MESSAGE);
       }
     }
   } catch (error) {
     await client.close().catch(() => undefined);
     if (error instanceof HeadlessSyncError) throw error;
-    if (isPasswordFailure(error)) {
-      throw new HeadlessSyncError(
-        "The daemon requires a password and published no owner endpoint; refusing to guess credentials",
-      );
+    if (isDaemonAuthFailure(error)) {
+      throw new HeadlessSyncError(AUTH_REQUIRED_MESSAGE);
     }
     throw error;
   }

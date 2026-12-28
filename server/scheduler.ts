@@ -97,10 +97,11 @@ function describeChanges(changes: readonly ProfileChange[]): string {
 /**
  * Keeps the four managed agent profiles in line with the optimizer payload.
  *
- * Paseo hands the plugin its daemon client only inside RPC and hook handlers, so the
- * scheduler stays unarmed until the first handler call passes that client to `attach()`.
- * The client entry calls the status RPC on load, which arms the scheduler as soon as any
- * app connects to the host.
+ * The scheduler stays unarmed until the server entry passes it a daemon client via
+ * `attach()`. Since Paseo 0.23 that is `server.paseo`, the plugin's long-lived
+ * service-account client, attached at startup: handler-scoped clients are disposed
+ * when their handler returns and cannot drive scheduled runs. Attaching at startup
+ * arms the schedule on every host, including headless ones with no connected app.
  */
 export class ProfileSyncScheduler {
   private paseo: DaemonConfigClient | null = null;

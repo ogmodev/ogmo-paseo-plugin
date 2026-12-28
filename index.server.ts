@@ -26,25 +26,22 @@ export default function contribute(server: PluginServerContext) {
 
   const unsubscribeSettings = settings.subscribe(() => scheduler.onSettingsChanged());
 
-  server.handle(statusRpc, (_input, { paseo }) => {
-    scheduler.attach(paseo);
-    return scheduler.status();
-  });
+  // Paseo 0.23: handler and hook contexts carry a caller-scoped `paseo` that is
+  // disposed when the handler returns, so the scheduler must never store one of
+  // those. `server.paseo` is the plugin's own long-lived service-account client
+  // (Owner permissions), meant for background timers like this scheduler, and it
+  // is connected before this entry runs. Attaching it here arms the schedule at
+  // plugin startup, with no app or agent connection needed.
+  scheduler.attach(server.paseo);
 
-  server.handle(syncNowRpc, async (_input, { paseo }) => {
-    scheduler.attach(paseo);
+  server.handle(statusRpc, () => scheduler.status());
+
+  server.handle(syncNowRpc, async () => {
     await scheduler.runNow();
     return scheduler.status();
   });
 
-  // Agent creation through the CLI or MCP also arms the scheduler on hosts where no app
-  // has connected since the plugin started.
-  const removeHook = server.addHook("agent.create.after", async (_payload, { paseo }) => {
-    scheduler.attach(paseo);
-  });
-
   return async () => {
-    removeHook();
     unsubscribeSettings();
     await scheduler.dispose();
   };

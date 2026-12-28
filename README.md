@@ -10,16 +10,16 @@ It runs on a schedule (default every 4 hours, configurable from 1 hour to 1 week
 
 Data flow stays narrow. Each run sends one HTTPS GET to the payload URL (HTTPS only, 5 MB cap, 20 second timeout, HTTPS-only redirects, model ids validated against `opencode-go/<slug>`). The plugin sends no credentials and collects no telemetry. It writes only `daemon.agentProfiles` via the Paseo SDK config API.
 
-One limit shapes scheduling. Paseo gives plugin server code its daemon client only inside RPC and hook handlers, so the schedule arms when any Paseo app loads the plugin (it pings a status RPC) or an agent is created. On a headless host where no app or agent ever connects, nothing would arm on its own. This package therefore ships a small CLI that dials the local daemon itself and invokes the same `profiles.sync-now` RPC an app would call:
+Since Paseo 0.23 the plugin server entry gets its own long-lived service-account client (`server.paseo`, with Owner permissions), so the schedule arms at plugin startup on every host, headless ones included. Handler-scoped clients in 0.23 are disposed when their handler returns, so background work must never store one of those. This package also ships a small CLI that dials the local daemon itself and invokes the same `profiles.sync-now` RPC an app would call, for on-demand runs and external schedulers:
 
 ```bash
 npm run sync -- --check   # connect and read daemon config only; no plugin RPC, no writes
 npm run sync              # invoke profiles.sync-now, verify armed + lastRun outcome/tiers
 ```
 
-The CLI resolves the local daemon in this order: `ownerEndpoint` from `$PASEO_HOME/paseo.pid`; otherwise a still-valid `ownerEndpoint` from `$PASEO_HOME/worker-owner-endpoint.json` (same supervisor pid and server id, written this boot, worker pid still live); otherwise the TCP `listen` target, with wildcard binds normalized to loopback. It connects with no password and never reads or writes the retired `local-credential` file. If a password is configured but no owner endpoint was published, it fails loudly instead of guessing credentials. Every failure, including an unarmed scheduler, a failed run outcome, or a missing tier, exits non-zero. Output contains no secrets. An external scheduler (cron, systemd timer, or the deployment tooling) can call `npm run sync` on a headless host to replace the schedule that only arms after a client connects.
+The CLI resolves the local daemon in this order: `ownerEndpoint` from `$PASEO_HOME/paseo.pid`; otherwise a still-valid `ownerEndpoint` from `$PASEO_HOME/worker-owner-endpoint.json` (same supervisor pid and server id, written this boot, worker pid still live); otherwise the TCP `listen` target, with wildcard binds normalized to loopback. It connects with no password, device key, or invite and never reads or writes the retired `local-credential` file. If a password is configured — or 0.23 access control demands a signed-in device or invite on the listen route — but no owner endpoint was published, it fails loudly instead of guessing credentials. Every failure, including an unarmed scheduler, a failed run outcome, or a missing tier, exits non-zero. Output contains no secrets. An external scheduler (cron, systemd timer, or the deployment tooling) can call `npm run sync` on a headless host as an on-demand trigger alongside the plugin's own schedule.
 
-Requires Paseo 0.22.0 or later (the headless CLI uses the 0.22.x owner-endpoint lookup). Profiles need the OpenCode provider with OpenCode Go access to be usable.
+Requires Paseo 0.23.0 or later. The status RPC needs `daemon.read` and Sync now needs `daemon.manage`; plugin settings are Owner-only as before. Profiles need the OpenCode provider with OpenCode Go access to be usable.
 
 ## Development
 
