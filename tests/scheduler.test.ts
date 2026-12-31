@@ -729,3 +729,116 @@ test("created profiles are seeded with the highest thinking level each model off
   assert.deepEqual(byId.get("opencode-go-free")?.options, { auto_accept: true });
   await harness.scheduler.dispose();
 });
+
+test("empty free tier skips opencode-go-free, logs a warning, notifies no failure, and preserves existing free profile", async () => {
+  const payload = cloneUnknown(FIXTURE) as {
+    plans: Record<string, { profiles: Record<string, { tiers: Record<string, unknown> }> }>;
+  };
+  payload.plans.go.profiles.general.tiers.free = "";
+  const existingFree: AgentProfileLike = {
+    id: "opencode-go-free",
+    name: "Existing Free",
+    provider: OPENCODE_PROVIDER,
+    model: "opencode-go/previous-free",
+    notes: "kept",
+  };
+  const harness = makeHarness({
+    initialProfiles: [existingFree],
+    fetchOverride: async () => cloneUnknown(payload),
+  });
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+
+  assert.deepEqual(harness.failures, []);
+  const last = requireLastRun(harness.scheduler);
+  assert.equal(last.outcome, "updated");
+  assert.equal(last.tiers?.free, null);
+  assert.match(last.message, /skipped free/);
+  assert.match(harness.logs.join("\n"), /Warning \(startup\): skipped free/);
+  assert.deepEqual(
+    harness.daemon.profiles.find((profile) => profile.id === "opencode-go-free"),
+    existingFree,
+  );
+  assert.equal(harness.daemon.patchCalls, 1);
+
+  const second = await harness.scheduler.runNow();
+  assert.equal(second.outcome, "unchanged");
+  assert.match(second.message, /3 managed profile\(s\) already match/);
+  assert.match(second.message, /skipped free/);
+  assert.equal(harness.daemon.patchCalls, 1);
+  assert.deepEqual(harness.failures, []);
+  await harness.scheduler.dispose();
+});
+
+test("budget mapping with empty free tier skips light and free profiles", async () => {
+  const payload = cloneUnknown(FIXTURE) as {
+    plans: Record<string, { profiles: Record<string, { tiers: Record<string, unknown> }> }>;
+  };
+  payload.plans.go.profiles.general.tiers.free = "";
+  const harness = makeHarness({
+    settings: makeSettings({ tierProfile: "budget" }),
+    fetchOverride: async () => cloneUnknown(payload),
+  });
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+
+  assert.deepEqual(harness.failures, []);
+  const last = requireLastRun(harness.scheduler);
+  assert.equal(last.outcome, "updated");
+  assert.equal(last.tiers?.light, null);
+  assert.equal(last.tiers?.free, null);
+  assert.match(last.message, /skipped light, free/);
+  assert.deepEqual(
+    harness.daemon.profiles.map((profile) => profile.id),
+    ["opencode-go-heavy", "opencode-go-balanced"],
+  );
+  await harness.scheduler.dispose();
+});
+
+test("free mapping with empty free tier skips all profiles without patching or failing", async () => {
+  const payload = cloneUnknown(FIXTURE) as {
+    plans: Record<string, { profiles: Record<string, { tiers: Record<string, unknown> }> }>;
+  };
+  payload.plans.go.profiles.general.tiers.free = "";
+  const harness = makeHarness({
+    settings: makeSettings({ tierProfile: "free" }),
+    fetchOverride: async () => cloneUnknown(payload),
+  });
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+
+  assert.deepEqual(harness.failures, []);
+  const last = requireLastRun(harness.scheduler);
+  assert.equal(last.outcome, "unchanged");
+  assert.equal(harness.daemon.patchCalls, 0);
+  assert.match(last.message, /0 managed profile\(s\) already match/);
+  assert.match(last.message, /skipped heavy, balanced, light, free/);
+  await harness.scheduler.dispose();
+});
+
+test("needsThinkingSupport ignores null-model tiers", async () => {
+  const payload = cloneUnknown(FIXTURE) as {
+    plans: Record<string, { profiles: Record<string, { tiers: Record<string, unknown> }> }>;
+  };
+  payload.plans.go.profiles.general.tiers.free = "";
+  const payloadTiers = fixtureTiers(FIXTURE, "go", "general");
+  const initial: AgentProfileLike[] = MANAGED_PROFILES.filter((d) => d.tier !== "free").map(
+    (definition) => ({
+      id: definition.id,
+      name: definition.name,
+      provider: OPENCODE_PROVIDER,
+      model: payloadTiers[definition.tier],
+      thinkingOptionId: "default",
+      options: { auto_accept: true },
+      notes: definition.notes,
+    }),
+  );
+  const harness = makeHarness({
+    initialProfiles: initial,
+    fetchOverride: async () => cloneUnknown(payload),
+  });
+  harness.scheduler.attach(harness.daemon);
+  await flush();
+  assert.equal(harness.daemon.listModelsCalls, 0);
+  await harness.scheduler.dispose();
+});

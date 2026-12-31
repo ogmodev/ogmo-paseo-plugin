@@ -117,7 +117,7 @@ export function selectTierOverride(
 }
 
 /** Re-keys payload tier models through a tier map: each profile tier gets its mapped tier's model. */
-export function applyTierMap<Models extends Record<Tier, string>>(
+export function applyTierMap<Models extends Record<Tier, string | null>>(
   models: Models,
   map: TierMap,
 ): Models {

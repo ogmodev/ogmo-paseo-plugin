@@ -27,7 +27,7 @@ function profileCount(config: unknown): number | null {
 export function validateSyncStatus(result: unknown): {
   outcome: "updated" | "unchanged";
   message: string;
-  tiers: Record<string, string>;
+  tiers: Record<string, string | null>;
 } {
   if (!isRecord(result)) fail("profiles.sync-now returned no status object");
   if (result.armed !== true) fail("The OGMO scheduler is not armed after profiles.sync-now");
@@ -40,14 +40,15 @@ export function validateSyncStatus(result: unknown): {
   const tiers = lastRun.tiers;
   if (!isRecord(tiers)) fail("Sync result has no tiers");
   for (const tier of TIER_KEYS) {
-    if (typeof tiers[tier] !== "string" || tiers[tier].length === 0) {
+    const value = tiers[tier];
+    if (value !== null && (typeof value !== "string" || value.length === 0)) {
       fail(`Sync result has no model for tier ${tier}`);
     }
   }
   return {
     outcome,
     message: typeof lastRun.message === "string" ? lastRun.message : "",
-    tiers: tiers as Record<string, string>,
+    tiers: tiers as Record<string, string | null>,
   };
 }
 
@@ -87,7 +88,7 @@ export async function run(
     const result = validateSyncStatus(await connection.invoke("profiles.sync-now", {}));
     deps.log(`OGMO sync ${result.outcome} (${result.message || "no details"}).`);
     deps.log(
-      `Tiers: ${TIER_KEYS.map((tier) => `${tier}=${result.tiers[tier]}`).join(", ")}`,
+      `Tiers: ${TIER_KEYS.map((tier) => `${tier}=${result.tiers[tier] ?? "(none)"}`).join(", ")}`,
     );
     return 0;
   } catch (error) {

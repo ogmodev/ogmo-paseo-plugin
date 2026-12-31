@@ -16,11 +16,17 @@ const MODEL_ID_PATTERN = /^opencode-go\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const modelIdSchema = z.string().regex(MODEL_ID_PATTERN, "not an opencode-go/<model> id");
 
+// The optimizer publishes "" when no free-tier model is available. Accept "" and
+// null as unavailable (normalized to null) while still rejecting invalid model ids.
+const optionalFreeModelIdSchema = z
+  .union([modelIdSchema, z.literal(""), z.null()])
+  .transform((value) => (value ? value : null));
+
 const tiersSchema = z.object({
   heavy: modelIdSchema,
   balanced: modelIdSchema,
   light: modelIdSchema,
-  free: modelIdSchema,
+  free: optionalFreeModelIdSchema,
 });
 
 const selectionSchema = z.object({
@@ -63,7 +69,7 @@ const payloadSchema = z.object({
   plans: z.record(z.string(), z.unknown()),
 });
 
-export type TierModels = Record<Tier, string>;
+export type TierModels = Record<Tier, string | null>;
 
 export interface Selection {
   tiers: TierModels;

@@ -77,7 +77,7 @@ export const runResultSchema = z.object({
   tierProfile: z.enum(TIER_PROFILES),
   tierOverrides: tierOverridesSchema,
   payloadGeneratedAt: z.string().nullable(),
-  tiers: z.record(z.enum(TIERS), z.string()).nullable(),
+  tiers: z.record(z.enum(TIERS), z.string().nullable()).nullable(),
   changes: z.array(profileChangeSchema),
 });
 

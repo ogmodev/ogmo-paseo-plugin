@@ -6,7 +6,7 @@ import type { ProfileChange } from "../shared/contract";
 import { MANAGED_PROFILES, OPENCODE_PROVIDER } from "../shared/profiles";
 import { fixtureTiers, loadFixture } from "./fixture";
 
-const TIERS: TierModels = fixtureTiers(loadFixture(), "go", "general");
+const TIERS = fixtureTiers(loadFixture(), "go", "general");
 
 function managedById(profiles: readonly AgentProfileLike[], id: string): AgentProfileLike {
   const found = profiles.find((profile) => profile.id === id);
@@ -402,4 +402,57 @@ test("duplicate entries sharing a managed id are all updated", () => {
   const again = reconcileProfiles(profiles, TIERS);
   assert.deepEqual(again.changes, []);
   assert.deepEqual(again.profiles, profiles);
+});
+
+test("null tier skips creation and leaves existing profiles untouched", () => {
+  const tiersWithNoFree: TierModels = { ...TIERS, free: null };
+
+  const created = reconcileProfiles<AgentProfileLike>([], tiersWithNoFree);
+  assert.deepEqual(
+    created.profiles.map((profile) => profile.id),
+    ["opencode-go-heavy", "opencode-go-balanced", "opencode-go-light"],
+  );
+  assert.equal(
+    created.changes.some((change) => change.id === "opencode-go-free"),
+    false,
+  );
+
+  const existingFree: AgentProfileLike = {
+    id: "opencode-go-free",
+    name: "My Free",
+    provider: OPENCODE_PROVIDER,
+    model: "opencode-go/old-free",
+    notes: "keep me",
+  };
+  const kept = reconcileProfiles<AgentProfileLike>([existingFree], tiersWithNoFree, {
+    notesByTier: { heavy: "fresh heavy notes" },
+  });
+  assert.deepEqual(managedById(kept.profiles, "opencode-go-free"), existingFree);
+  assert.equal(
+    kept.changes.some((change) => change.id === "opencode-go-free"),
+    false,
+  );
+});
+
+test("null mapped tiers skip all affected profiles (e.g. budget mapping light to empty free)", () => {
+  const budgetNoFree: TierModels = {
+    heavy: TIERS.balanced,
+    balanced: TIERS.light,
+    light: null,
+    free: null,
+  };
+  const existingLight: AgentProfileLike = {
+    id: "opencode-go-light",
+    name: "My Light",
+    provider: OPENCODE_PROVIDER,
+    model: "opencode-go/kept-light",
+    notes: "keep me",
+  };
+  const { profiles, changes } = reconcileProfiles<AgentProfileLike>([existingLight], budgetNoFree);
+  assert.deepEqual(managedById(profiles, "opencode-go-light"), existingLight);
+  assert.equal(profiles.some((profile) => profile.id === "opencode-go-free"), false);
+  assert.deepEqual(
+    changes.map((change) => change.id),
+    ["opencode-go-heavy", "opencode-go-balanced"],
+  );
 });

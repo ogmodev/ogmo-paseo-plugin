@@ -306,6 +306,7 @@ export class ProfileSyncScheduler {
     let tiers: TierModels;
     let generatedAt: string | null;
     let notesByTier: Partial<Record<Tier, string>>;
+    const skippedTiers: Tier[] = [];
     try {
       const selection = selectTiers(
         await this.deps.fetchPayload(settings.payloadUrl),
@@ -317,23 +318,36 @@ export class ProfileSyncScheduler {
       // and each profile's notes quote its carried model's economics.
       const tierMap = resolveTierMap(settings.tierProfile, settings.tierOverrides);
       tiers = applyTierMap(selection.tiers, tierMap);
-      notesByTier = Object.fromEntries(
-        MANAGED_PROFILES.map((definition) => {
-          const effectiveTier = tierMap[definition.tier];
-          return [
-            definition.tier,
-            buildProfileNotes(definition, {
-              plan: settings.plan,
-              effectiveTier,
-              model: tiers[definition.tier],
-              stats: selection.stats[effectiveTier],
-            }),
-          ];
-        }),
-      );
+      const notesEntries: Array<[Tier, string]> = [];
+      for (const definition of MANAGED_PROFILES) {
+        const effectiveTier = tierMap[definition.tier];
+        const model = tiers[definition.tier];
+        if (model === null) {
+          skippedTiers.push(definition.tier);
+          continue;
+        }
+        notesEntries.push([
+          definition.tier,
+          buildProfileNotes(definition, {
+            plan: settings.plan,
+            effectiveTier,
+            model,
+            stats: selection.stats[effectiveTier],
+          }),
+        ]);
+      }
+      notesByTier = Object.fromEntries(notesEntries);
       generatedAt = selection.generatedAt;
     } catch (error) {
       return fail(error instanceof Error ? error.message : String(error), null, null);
+    }
+
+    const skippedNote =
+      skippedTiers.length > 0
+        ? `skipped ${skippedTiers.join(", ")} (mapped tier has no model in the payload)`
+        : null;
+    if (skippedNote !== null) {
+      this.deps.log(`Warning (${trigger}): ${skippedNote}`);
     }
 
     try {
@@ -349,7 +363,10 @@ export class ProfileSyncScheduler {
         seedHighestThinking: true,
       });
       if (changes.length === 0) {
-        const message = "All four profiles already match the payload";
+        const message =
+          skippedNote === null
+            ? "All four profiles already match the payload"
+            : `${MANAGED_PROFILES.length - skippedTiers.length} managed profile(s) already match the payload; ${skippedNote}`;
         this.deps.log(`${message} (${trigger})`);
         return { ...base, outcome: "unchanged", message, payloadGeneratedAt: generatedAt, tiers, changes };
       }
@@ -366,7 +383,10 @@ export class ProfileSyncScheduler {
         );
       }
 
-      const message = describeChanges(changes);
+      const message =
+        skippedNote === null
+          ? describeChanges(changes)
+          : `${describeChanges(changes)}; ${skippedNote}`;
       this.deps.log(`Synced (${trigger}): ${message}`);
       return { ...base, outcome: "updated", message, payloadGeneratedAt: generatedAt, tiers, changes };
     } catch (error) {

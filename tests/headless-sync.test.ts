@@ -180,3 +180,21 @@ test("validateSyncStatus accepts a valid status", () => {
   assert.equal(result.outcome, "unchanged");
   assert.equal(result.tiers.heavy, "opencode-go/muse-ember-1.1");
 });
+
+test("a null free tier succeeds and prints (none)", async () => {
+  const status = validStatus();
+  (status.lastRun.tiers as Record<string, string | null>).free = null;
+  const h = harness({ invokeResult: status });
+  const code = await run([], "/paseo-home", h.deps);
+  assert.equal(code, 0);
+  assert.match(h.logs.join("\n"), /free=\(none\)/);
+  assert.deepEqual(h.errors, []);
+});
+
+test("an empty string tier still exits non-zero", async () => {
+  const status = validStatus();
+  status.lastRun.tiers.free = "";
+  const h = harness({ invokeResult: status });
+  assert.equal(await run([], "/paseo-home", h.deps), 1);
+  assert.match(h.errors[0], /no model for tier free/);
+});
