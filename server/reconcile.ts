@@ -66,13 +66,15 @@ function retarget<Profile extends AgentProfileLike>(
  */
 export function needsThinkingSupport(current: readonly AgentProfileLike[], tiers: TierModels): boolean {
   return MANAGED_PROFILES.some((definition) => {
+    const model = tiers[definition.tier];
+    if (model === null) return false;
     const matches = current.filter((profile) => profile.id === definition.id);
     if (matches.length === 0) return true;
     return matches.some(
       (profile) =>
         typeof profile.thinkingOptionId !== "string" ||
         profile.provider !== OPENCODE_PROVIDER ||
-        profile.model !== tiers[definition.tier],
+        profile.model !== model,
     );
   });
 }
@@ -155,6 +157,9 @@ export function reconcileProfiles<Profile extends AgentProfileLike>(
 
   for (const definition of MANAGED_PROFILES) {
     const model = tiers[definition.tier];
+    if (model === null) {
+      continue;
+    }
     const notes = notesByTier?.[definition.tier];
     const seededThinking = seedHighestThinking
       ? highestThinking(thinkingSupport, model)

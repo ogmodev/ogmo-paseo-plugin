@@ -364,7 +364,7 @@ export function SyncSettingsScreen(props: PluginSurfaceProps) {
                   <View>
                     {TIERS.map((tier) => (
                       <Text key={tier} style={{ color: theme.colors.foreground }}>
-                        {`${tier}: ${tiers[tier]}`}
+                        {`${tier}: ${tiers[tier] ?? "none (empty in payload)"}`}
                       </Text>
                     ))}
                   </View>
